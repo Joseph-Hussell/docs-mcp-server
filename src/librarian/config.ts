@@ -1,0 +1,103 @@
+/**
+ * The `librarian` configuration section: defaults and schema of the answer stage
+ * behind `search_docs`. `src/fork/config.ts` collects it and `src/utils/config.ts`
+ * spreads it into the application configuration, so this file must not import
+ * from `src/utils/config.ts`.
+ */
+import { z } from "zod";
+
+/** Default settings of the answer stage. An empty `model` turns it off. */
+export const LIBRARIAN_DEFAULT_CONFIG = {
+  /** `provider:model`; empty disables the stage. */
+  model: "",
+  /** Endpoint of an OpenAI-compatible server; empty uses the provider's default. */
+  baseUrl: "",
+  /** Key for the model; for `anthropic`, empty falls back to `ANTHROPIC_API_KEY`. */
+  apiKey: "",
+  /** Results given to the model. */
+  sourceLimit: 5,
+  /** Characters of each result given to the model. */
+  sourceChars: 8000,
+  /** Cap on all sources together (characters). */
+  totalChars: 40_000,
+  /** Sampling temperature; not sent to `anthropic` models. */
+  temperature: 0.3,
+  /** Most tokens in a reply. */
+  maxOutputTokens: 1500,
+  /** JSON object merged into the model request; empty for none. */
+  requestOptions: "",
+  /** File whose text replaces the built-in prompt; empty for the built-in one. */
+  promptFile: "",
+  /** Probability of support under which a statement is removed. */
+  supportThreshold: 0.5,
+  /** Deadline for the stage (ms). */
+  timeoutMs: 60_000,
+  /** Pause after the model was unreachable or too slow (ms). */
+  retryAfterMs: 30_000,
+};
+
+/**
+ * `requestOptions` as a JSON string. A config file may also hold it as a YAML
+ * mapping, which is turned into the same JSON, so writing it unquoted does not
+ * make the whole file invalid.
+ */
+const requestOptionsSchema = z
+  .union([z.string(), z.record(z.string(), z.unknown())])
+  .transform((value) =>
+    typeof value === "string" ? value.trim() : JSON.stringify(value),
+  );
+
+/** Schema of the `librarian` section. */
+export const librarianConfigSchema = z
+  .object({
+    model: z.string().trim().default(LIBRARIAN_DEFAULT_CONFIG.model),
+    baseUrl: z.string().trim().default(LIBRARIAN_DEFAULT_CONFIG.baseUrl),
+    apiKey: z.string().trim().default(LIBRARIAN_DEFAULT_CONFIG.apiKey),
+    sourceLimit: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(20)
+      .default(LIBRARIAN_DEFAULT_CONFIG.sourceLimit),
+    sourceChars: z.coerce
+      .number()
+      .int()
+      .min(200)
+      .default(LIBRARIAN_DEFAULT_CONFIG.sourceChars),
+    totalChars: z.coerce
+      .number()
+      .int()
+      .min(200)
+      .default(LIBRARIAN_DEFAULT_CONFIG.totalChars),
+    temperature: z.coerce
+      .number()
+      .min(0)
+      .max(2)
+      .default(LIBRARIAN_DEFAULT_CONFIG.temperature),
+    maxOutputTokens: z.coerce
+      .number()
+      .int()
+      .min(100)
+      .default(LIBRARIAN_DEFAULT_CONFIG.maxOutputTokens),
+    requestOptions: requestOptionsSchema.default(LIBRARIAN_DEFAULT_CONFIG.requestOptions),
+    promptFile: z.string().trim().default(LIBRARIAN_DEFAULT_CONFIG.promptFile),
+    supportThreshold: z.coerce
+      .number()
+      .min(0)
+      .max(1)
+      .default(LIBRARIAN_DEFAULT_CONFIG.supportThreshold),
+    timeoutMs: z.coerce
+      .number()
+      .int()
+      .positive()
+      .default(LIBRARIAN_DEFAULT_CONFIG.timeoutMs),
+    retryAfterMs: z.coerce
+      .number()
+      .int()
+      .min(0)
+      .default(LIBRARIAN_DEFAULT_CONFIG.retryAfterMs),
+  })
+  .default(LIBRARIAN_DEFAULT_CONFIG);
+
+/** The `librarian` section as loaded. */
+export type LibrarianConfig = z.infer<typeof librarianConfigSchema>;

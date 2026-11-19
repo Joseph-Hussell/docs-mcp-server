@@ -444,6 +444,26 @@ Settings for the optional decision stage of the `search_docs` MCP tool, which or
 | `timeoutMs` | `20000` | Deadline for the whole stage (ms). When it passes, the results come back in search order. |
 | `retryAfterMs` | `30000` | After a failure, the stage is skipped for this long (ms) and then tried again. |
 
+### Librarian (`librarian`)
+
+Settings for the optional answer stage of the `search_docs` MCP tool, which has a generative model write a short, cited answer from the top results. [Librarian](../guides/librarian.md) explains the stage, the answer format and what is checked. The CLI `search` command and the web UI return results.
+
+| Option | Default | Description |
+|:-------|:--------|:------------|
+| `model` | `""` | The answer model as `provider:model`, such as `openai:Qwen3.6-35B-A3B-UD-Q4_K_XL` or `anthropic:claude-haiku-5-5`. Supported providers are `openai` (any OpenAI-compatible server) and `anthropic`; other LangChain provider names are passed on as given and are untested. Empty turns the stage off, and `search_docs` responds as without it. |
+| `baseUrl` | `""` | Address of an OpenAI-compatible server, such as `http://127.0.0.1:8080/v1`. Empty uses the provider's default address. |
+| `apiKey` | `""` | Key for the model. For `openai`, empty sends the placeholder key `not-needed` when `baseUrl` is set; `OPENAI_API_KEY`, `OPENAI_API_BASE` and `OPENAI_BASE_URL` are never used for the answer model. For `anthropic`, empty falls back to `ANTHROPIC_API_KEY`. Never written to the generated config file when it comes from the environment. |
+| `sourceLimit` | `5` | Top results the model reads, from 1 to 20. When the caller's `limit` is smaller, the stage still retrieves `sourceLimit` results and returns `limit` of them. |
+| `sourceChars` | `8000` | Characters of each result the model reads, at least 200. |
+| `totalChars` | `40000` | Characters of all results together, at least 200. Results are dropped from the end until the rest fit. |
+| `temperature` | `0.3` | Sampling temperature, from 0 to 2. Not sent to Anthropic models, which reject values other than their default. |
+| `maxOutputTokens` | `1500` | Most tokens in the answer, at least 100. Anthropic models get 6000 tokens more, because their thinking counts against the same limit. |
+| `requestOptions` | `""` | JSON object merged into the model request, such as `{"chat_template_kwargs":{"enable_thinking":false}}` for llama.cpp. |
+| `promptFile` | `""` | File whose text replaces the built-in prompt. When it cannot be read, the built-in prompt is used and a warning is logged. |
+| `supportThreshold` | `0.5` | With a decision model: probability of support, from 0 to 1, under which a statement of the answer is removed. |
+| `timeoutMs` | `60000` | Deadline for the stage (ms). When it passes, the results come back with a note. |
+| `retryAfterMs` | `30000` | After the model was unreachable or missed the deadline, the stage is skipped for this long (ms) and then tried again. |
+
 ### Database (`db`)
 
 | Option | Default | Description |

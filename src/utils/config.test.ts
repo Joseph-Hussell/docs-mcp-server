@@ -832,3 +832,129 @@ describe("decision settings", () => {
     expect(fs.readFileSync(managedConfigPath(), "utf8")).not.toContain("env-only-key");
   });
 });
+
+describe("librarian settings", () => {
+  it("defaults to no answer model, with the documented settings", () => {
+    const config = loadWithoutFile();
+
+    expect(config.librarian).toEqual({
+      model: "",
+      baseUrl: "",
+      apiKey: "",
+      sourceLimit: 5,
+      sourceChars: 8000,
+      totalChars: 40000,
+      temperature: 0.3,
+      maxOutputTokens: 1500,
+      requestOptions: "",
+      promptFile: "",
+      supportThreshold: 0.5,
+      timeoutMs: 60000,
+      retryAfterMs: 30000,
+    });
+  });
+
+  it("reads each librarian setting from a variable named after its path", () => {
+    const cases: Array<
+      [name: string, value: string, setting: string, expected: unknown]
+    > = [
+      [
+        "DOCS_MCP_LIBRARIAN_MODEL",
+        "openai:Qwen3.6-35B-A3B-UD-Q4_K_XL",
+        "librarian.model",
+        "openai:Qwen3.6-35B-A3B-UD-Q4_K_XL",
+      ],
+      [
+        "DOCS_MCP_LIBRARIAN_BASE_URL",
+        " http://127.0.0.1:9931/v1 ",
+        "librarian.baseUrl",
+        "http://127.0.0.1:9931/v1",
+      ],
+      [
+        "DOCS_MCP_LIBRARIAN_API_KEY",
+        "librarian-key",
+        "librarian.apiKey",
+        "librarian-key",
+      ],
+      ["DOCS_MCP_LIBRARIAN_SOURCE_LIMIT", "3", "librarian.sourceLimit", 3],
+      ["DOCS_MCP_LIBRARIAN_SOURCE_CHARS", "4000", "librarian.sourceChars", 4000],
+      ["DOCS_MCP_LIBRARIAN_TOTAL_CHARS", "20000", "librarian.totalChars", 20000],
+      ["DOCS_MCP_LIBRARIAN_TEMPERATURE", "0", "librarian.temperature", 0],
+      ["DOCS_MCP_LIBRARIAN_MAX_OUTPUT_TOKENS", "800", "librarian.maxOutputTokens", 800],
+      [
+        "DOCS_MCP_LIBRARIAN_REQUEST_OPTIONS",
+        '{"chat_template_kwargs":{"enable_thinking":false}}',
+        "librarian.requestOptions",
+        '{"chat_template_kwargs":{"enable_thinking":false}}',
+      ],
+      [
+        "DOCS_MCP_LIBRARIAN_PROMPT_FILE",
+        "prompt.md",
+        "librarian.promptFile",
+        "prompt.md",
+      ],
+      ["DOCS_MCP_LIBRARIAN_SUPPORT_THRESHOLD", "0.7", "librarian.supportThreshold", 0.7],
+      ["DOCS_MCP_LIBRARIAN_TIMEOUT_MS", "30000", "librarian.timeoutMs", 30000],
+      ["DOCS_MCP_LIBRARIAN_RETRY_AFTER_MS", "0", "librarian.retryAfterMs", 0],
+    ];
+
+    for (const [name, value, setting, expected] of cases) {
+      vi.stubEnv(name, value);
+      expect
+        .soft(getConfigValue(loadWithoutFile(), setting), `${name}=${value}`)
+        .toEqual(expected);
+      vi.stubEnv(name, undefined);
+    }
+  });
+
+  it("fails loading on a librarian setting outside its range", () => {
+    const cases: Array<[name: string, value: string]> = [
+      ["DOCS_MCP_LIBRARIAN_SOURCE_LIMIT", "0"],
+      ["DOCS_MCP_LIBRARIAN_SOURCE_LIMIT", "21"],
+      ["DOCS_MCP_LIBRARIAN_SOURCE_CHARS", "199"],
+      ["DOCS_MCP_LIBRARIAN_TOTAL_CHARS", "199"],
+      ["DOCS_MCP_LIBRARIAN_TEMPERATURE", "2.1"],
+      ["DOCS_MCP_LIBRARIAN_MAX_OUTPUT_TOKENS", "99"],
+      ["DOCS_MCP_LIBRARIAN_SUPPORT_THRESHOLD", "1.5"],
+      ["DOCS_MCP_LIBRARIAN_TIMEOUT_MS", "0"],
+      ["DOCS_MCP_LIBRARIAN_RETRY_AFTER_MS", "-1"],
+    ];
+
+    for (const [name, value] of cases) {
+      vi.stubEnv(name, value);
+      expect.soft(() => loadWithoutFile(), `${name}=${value}`).toThrow();
+      vi.stubEnv(name, undefined);
+    }
+  });
+
+  it("reads requestOptions written as a YAML mapping as the same JSON", () => {
+    fs.mkdirSync(managed.dir, { recursive: true });
+    fs.writeFileSync(
+      managedConfigPath(),
+      yaml.stringify({
+        ...defaults,
+        librarian: {
+          ...defaults.librarian,
+          requestOptions: { chat_template_kwargs: { enable_thinking: false } },
+        },
+      }),
+    );
+
+    const config = loadConfig({}, {});
+
+    expect(config.librarian.requestOptions).toBe(
+      '{"chat_template_kwargs":{"enable_thinking":false}}',
+    );
+  });
+
+  it("does not write a librarian API key from the environment to the generated config file", () => {
+    vi.stubEnv("DOCS_MCP_LIBRARIAN_API_KEY", "env-only-librarian-key");
+
+    const config = loadConfig({}, {});
+
+    expect(config.librarian.apiKey).toBe("env-only-librarian-key");
+    expect(fs.readFileSync(managedConfigPath(), "utf8")).not.toContain(
+      "env-only-librarian-key",
+    );
+  });
+});

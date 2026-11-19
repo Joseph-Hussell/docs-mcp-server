@@ -8,6 +8,11 @@ import {
   createRankedSearch,
   type RankedSearchTool,
 } from "../decision";
+import {
+  createAnswerStage,
+  createLibrarianSearch,
+  type LibrarianSearchTool,
+} from "../librarian";
 import type { IPipeline } from "../pipeline/trpc/interfaces";
 import { AutoDetectFetcher } from "../scraper/fetcher";
 import type { IDocumentManagement } from "../store/trpc/interfaces";
@@ -38,8 +43,9 @@ export interface McpServerTools {
   scrape: ScrapeTool;
   refresh: RefreshVersionTool;
   search: SearchTool;
-  /** The search with the decision stage; `search_docs` calls this one. */
   rankedSearch: RankedSearchTool;
+  /** The ranked search with the answer stage; `search_docs` calls this one. */
+  librarianSearch: LibrarianSearchTool;
   listJobs: ListJobsTool;
   getJobInfo: GetJobInfoTool;
   cancelJob: CancelJobTool;
@@ -60,8 +66,9 @@ export async function initializeTools(
   pipeline: IPipeline,
   config: AppConfig,
 ): Promise<McpServerTools> {
-  // Built once: the stage takes its settings from the configuration.
+  // Built once: both stages take their settings from the configuration.
   const decisionStage = createDecisionStage(config);
+  const answerStage = createAnswerStage(config, decisionStage?.client ?? null);
   const rankedSearch = createRankedSearch(
     new SearchTool(docService),
     () => decisionStage,
@@ -75,6 +82,7 @@ export async function initializeTools(
     refresh: new RefreshVersionTool(pipeline),
     search: new SearchTool(docService),
     rankedSearch,
+    librarianSearch: createLibrarianSearch(rankedSearch, () => answerStage),
     listJobs: new ListJobsTool(pipeline),
     getJobInfo: new GetJobInfoTool(pipeline),
     cancelJob: new CancelJobTool(pipeline),

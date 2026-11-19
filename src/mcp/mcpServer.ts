@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { rankingHeader } from "../decision/rankingHeader";
+import { serializeAnswer } from "../librarian/answerFormat";
 import { PipelineJobStatus } from "../pipeline/types";
 import { libraryNamesMatch } from "../store/types";
 import {
@@ -200,6 +201,13 @@ function createToolInputSchemas(config: AppConfig) {
         .default("auto")
         .describe(
           "'auto' orders the results by a decision model when the server has one configured; 'off' keeps search order.",
+        ),
+      format: z
+        .enum(["auto", "excerpts"])
+        .optional()
+        .default("auto")
+        .describe(
+          "'auto' returns a written answer with cited sources when the server has an answer model configured; 'excerpts' returns the matching excerpts.",
         ),
     }),
     readPage: z.object({
@@ -498,7 +506,7 @@ function createMcpServerInstance(
         destructiveHint: false,
       },
     },
-    async ({ library, version, query, limit, ranking }) => {
+    async ({ library, version, query, limit, ranking, format }) => {
       // Track MCP tool usage
       telemetry.track(TelemetryEvent.TOOL_USED, {
         tool: "search_docs",
@@ -510,14 +518,22 @@ function createMcpServerInstance(
       });
 
       try {
-        const result = await tools.rankedSearch.execute({
+        const result = await tools.librarianSearch.execute({
           library,
           version,
           query,
           limit,
           ranking,
+          format,
           exactMatch: false, // Always false for MCP interface
         });
+
+        if (result.answer) {
+          // A blank line separates the header from the answer, as from result blocks.
+          return createResponse(
+            `${rankingHeader(result.report, { answered: true })}\n${serializeAnswer(result.answer)}`,
+          );
+        }
 
         const formattedResults = result.results.map(
           (r: { url: string; content: string }, i: number) => `
@@ -532,7 +548,10 @@ ${r.content}\n`,
             `No results found for '${query}' in ${library}. Try to use a different or more general query.`,
           );
         }
-        return createResponse(rankingHeader(result.report) + formattedResults.join(""));
+        return createResponse(
+          rankingHeader(result.report, { note: result.answerNote }) +
+            formattedResults.join(""),
+        );
       } catch (error) {
         return createError(error);
       }

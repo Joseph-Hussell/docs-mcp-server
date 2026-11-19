@@ -17,6 +17,9 @@ import {
   RankedSearchTool,
 } from "../decision/RankedSearchTool";
 import type { DecisionClient } from "../decision/types";
+import type { LibrarianAnswerer } from "../librarian/LibrarianAnswerer";
+import { type AnswerStage, LibrarianSearchTool } from "../librarian/LibrarianSearchTool";
+import { type LibrarianAnswer, LibrarianUnavailableError } from "../librarian/types";
 import { VersionAlreadyExistsError } from "../store/errors";
 import { telemetry } from "../telemetry";
 import type { AppConfig } from "../utils/config";
@@ -82,9 +85,10 @@ const rankedSearchSettings: RankedSearchSettings = {
   retryAfterMs: 30_000,
 };
 
-// search_docs calls the ranking wrapper; without a decision model it passes
-// every call through to `search`.
+// search_docs calls the answer wrapper around the ranking wrapper; without an
+// answer or decision model both pass every call through to `search`.
 mockTools.rankedSearch = new RankedSearchTool(mockTools.search, () => null);
+mockTools.librarianSearch = new LibrarianSearchTool(mockTools.rankedSearch, () => null);
 
 /** Creates a server the way the entry points do: through the factory, with instructions resolved from the config. */
 function createServer(config: AppConfig): McpServer {
@@ -369,9 +373,11 @@ describe("search_docs ranking", () => {
             ranker,
             settings: rankedSearchSettings,
           };
+    const rankedSearch = new RankedSearchTool(mockTools.search, () => stage);
     const tools = {
       ...mockTools,
-      rankedSearch: new RankedSearchTool(mockTools.search, () => stage),
+      rankedSearch,
+      librarianSearch: new LibrarianSearchTool(rankedSearch, () => null),
     } as McpServerTools;
     const client = await connectClient(createMcpServerFactory(tools, mockConfig)());
     const result = await client.callTool({ name: "search_docs", arguments: args });
@@ -429,6 +435,144 @@ describe("search_docs ranking", () => {
         `\n${separator}\nResult 1: https://docs.example.com/b\n\nbeta\n` +
         `\n${separator}\nResult 2: https://docs.example.com/a\n\nalpha\n`,
     );
+  });
+});
+
+describe("search_docs answers", () => {
+  const twoResults = {
+    results: [
+      { url: "https://docs.example.com/a", content: "alpha", score: 0.9 },
+      { url: "https://docs.example.com/b", content: "beta", score: 0.8 },
+    ],
+  };
+  const separator = "-".repeat(60);
+  const blocks =
+    `\n${separator}\nResult 1: https://docs.example.com/a\n\nalpha\n` +
+    `\n${separator}\nResult 2: https://docs.example.com/b\n\nbeta\n`;
+  const answer: LibrarianAnswer = {
+    status: "answered",
+    kind: "howto",
+    answer: "Use alpha [1].",
+    code: [],
+    caveats: [],
+    sources: [{ n: 1, url: "https://docs.example.com/a" }],
+    readMore: [],
+  };
+  const answerText = [
+    "STATUS: answered",
+    "KIND: howto",
+    "",
+    "ANSWER:",
+    "Use alpha [1].",
+    "",
+    "CODE:",
+    "none",
+    "",
+    "CAVEATS:",
+    "none",
+    "",
+    "SOURCES:",
+    "[1] https://docs.example.com/a",
+    "",
+    "READ_MORE:",
+    "none",
+  ].join("\n");
+  const unavailableNote =
+    "NOTE: A written answer was unavailable: the answer model call failed.\n";
+
+  /**
+   * Calls search_docs with an answer stage that runs `write` and, when
+   * `answerProbability` is given, a decision model that keeps search order.
+   */
+  async function searchWith(
+    write: () => Promise<LibrarianAnswer>,
+    answerProbability?: number,
+    args: Record<string, unknown> = {},
+  ) {
+    const writeFn = vi.fn(write);
+    const answerStage: AnswerStage = {
+      answerer: { answer: writeFn } as unknown as LibrarianAnswerer,
+      settings: { sourceLimit: 5, timeoutMs: 1000, retryAfterMs: 30_000 },
+    };
+    const stage: DecisionStage | null =
+      answerProbability === undefined
+        ? null
+        : {
+            client: { decide: vi.fn() } as unknown as DecisionClient,
+            ranker: {
+              rank: vi.fn(async (_query: string, candidates: unknown[]) => ({
+                ordered: candidates,
+                answerProbability,
+              })),
+            } as unknown as DecisionRanker,
+            settings: rankedSearchSettings,
+          };
+    const rankedSearch = new RankedSearchTool(mockTools.search, () => stage);
+    const tools = {
+      ...mockTools,
+      rankedSearch,
+      librarianSearch: new LibrarianSearchTool(rankedSearch, () => answerStage),
+    } as McpServerTools;
+    vi.mocked(mockTools.search.execute).mockResolvedValueOnce(twoResults);
+    const client = await connectClient(createMcpServerFactory(tools, mockConfig)());
+    const result = await client.callTool({
+      name: "search_docs",
+      arguments: { library: "neon", query: "branches", ...args },
+    });
+    const text = (result.content as Array<{ text: string }>)
+      .map((part) => part.text)
+      .join("\n");
+    return { text, write: writeFn };
+  }
+
+  const failing = async (): Promise<LibrarianAnswer> => {
+    throw new LibrarianUnavailableError("the answer model call failed");
+  };
+
+  it("responds with the answer mode, a blank line and the answer", async () => {
+    const { text } = await searchWith(async () => answer);
+
+    expect(text).toBe(`MODE: answer\n\n${answerText}`);
+  });
+
+  it("keeps the verdict line of a ranked answer", async () => {
+    const { text } = await searchWith(async () => answer, 0.93);
+
+    expect(text).toBe(`MODE: answer\nANSWER_IN_SOURCES: yes (0.93)\n\n${answerText}`);
+  });
+
+  it("responds with search order, the note and the results when the answer fails", async () => {
+    const { text } = await searchWith(failing);
+
+    expect(text).toBe(`MODE: search-order\n${unavailableNote}${blocks}`);
+  });
+
+  it("puts the note after the verdict line when the answer of a ranked search fails", async () => {
+    const { text } = await searchWith(failing, 0.93);
+
+    expect(text).toBe(
+      `MODE: ranked\nANSWER_IN_SOURCES: yes (0.93)\n${unavailableNote}${blocks}`,
+    );
+  });
+
+  it("responds as the decision stage does after a no verdict, without asking the model", async () => {
+    const { text, write } = await searchWith(async () => answer, 0.07);
+
+    expect(write).not.toHaveBeenCalled();
+    expect(text).toBe(
+      "MODE: ranked\nANSWER_IN_SOURCES: no (0.07)\n" +
+        "NOTE: These are the closest matches; they probably do not answer the question.\n" +
+        blocks,
+    );
+  });
+
+  it("responds with the results and no header for format excerpts, without asking the model", async () => {
+    const { text, write } = await searchWith(async () => answer, undefined, {
+      format: "excerpts",
+    });
+
+    expect(write).not.toHaveBeenCalled();
+    expect(text).toBe(blocks);
   });
 });
 
