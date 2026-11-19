@@ -10,6 +10,13 @@ import path from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createMcpHandler, type McpServer } from "@modelcontextprotocol/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DecisionRanker } from "../decision/DecisionRanker";
+import {
+  type DecisionStage,
+  type RankedSearchSettings,
+  RankedSearchTool,
+} from "../decision/RankedSearchTool";
+import type { DecisionClient } from "../decision/types";
 import { VersionAlreadyExistsError } from "../store/errors";
 import { telemetry } from "../telemetry";
 import type { AppConfig } from "../utils/config";
@@ -67,6 +74,17 @@ const mockTools = {
     })),
   },
 } as unknown as McpServerTools;
+
+const rankedSearchSettings: RankedSearchSettings = {
+  poolSize: 50,
+  answerThreshold: 0.5,
+  timeoutMs: 20_000,
+  retryAfterMs: 30_000,
+};
+
+// search_docs calls the ranking wrapper; without a decision model it passes
+// every call through to `search`.
+mockTools.rankedSearch = new RankedSearchTool(mockTools.search, () => null);
 
 /** Creates a server the way the entry points do: through the factory, with instructions resolved from the config. */
 function createServer(config: AppConfig): McpServer {
@@ -320,6 +338,97 @@ describe("MCP tools", () => {
       const options = vi.mocked(mockTools.scrape.execute).mock.calls[0]?.[0].options;
       expect.soft(options?.includePatterns, label).toEqual(patterns);
     }
+  });
+});
+
+describe("search_docs ranking", () => {
+  const twoResults = {
+    results: [
+      { url: "https://docs.example.com/a", content: "alpha", score: 0.9 },
+      { url: "https://docs.example.com/b", content: "beta", score: 0.8 },
+    ],
+  };
+  // The response text as it was before the decision stage existed.
+  const separator = "-".repeat(60);
+  const upstreamText =
+    `\n${separator}\nResult 1: https://docs.example.com/a\n\nalpha\n` +
+    `\n${separator}\nResult 2: https://docs.example.com/b\n\nbeta\n`;
+  const upstreamEmptyText =
+    "No results found for 'branches' in neon. Try to use a different or more general query.";
+
+  /** Calls search_docs on a server whose ranking wrapper uses `ranker`. */
+  async function searchWith(
+    ranker: DecisionRanker | null,
+    args: Record<string, unknown>,
+  ): Promise<string> {
+    const stage: DecisionStage | null =
+      ranker === null
+        ? null
+        : {
+            client: { decide: vi.fn() } as unknown as DecisionClient,
+            ranker,
+            settings: rankedSearchSettings,
+          };
+    const tools = {
+      ...mockTools,
+      rankedSearch: new RankedSearchTool(mockTools.search, () => stage),
+    } as McpServerTools;
+    const client = await connectClient(createMcpServerFactory(tools, mockConfig)());
+    const result = await client.callTool({ name: "search_docs", arguments: args });
+    return (result.content as Array<{ text: string }>)
+      .map((part) => part.text)
+      .join("\n");
+  }
+
+  /** A ranker that reverses the results; `rank` records its calls. */
+  const reversingRanker = () => {
+    const rank = vi.fn(async (_query: string, candidates: Array<{ url: string }>) => ({
+      ordered: [...candidates].reverse(),
+      answerProbability: 0.93,
+    }));
+    return { ranker: { rank } as unknown as DecisionRanker, rank };
+  };
+
+  it("responds byte for byte as before when no decision model is configured", async () => {
+    vi.mocked(mockTools.search.execute).mockResolvedValueOnce(twoResults);
+    expect(await searchWith(null, { library: "neon", query: "branches" })).toBe(
+      upstreamText,
+    );
+
+    vi.mocked(mockTools.search.execute).mockResolvedValueOnce({ results: [] });
+    expect(await searchWith(null, { library: "neon", query: "branches" })).toBe(
+      upstreamEmptyText,
+    );
+  });
+
+  it("responds byte for byte as before with ranking off, without asking the model", async () => {
+    const { ranker, rank } = reversingRanker();
+
+    vi.mocked(mockTools.search.execute).mockResolvedValueOnce(twoResults);
+    const text = await searchWith(ranker, {
+      library: "neon",
+      query: "branches",
+      ranking: "off",
+    });
+
+    expect(text).toBe(upstreamText);
+    expect(rank).not.toHaveBeenCalled();
+    expect(mockTools.search.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ limit: 5 }),
+    );
+  });
+
+  it("puts the header and a blank line before the result blocks of a ranked response", async () => {
+    const { ranker } = reversingRanker();
+
+    vi.mocked(mockTools.search.execute).mockResolvedValueOnce(twoResults);
+    const text = await searchWith(ranker, { library: "neon", query: "branches" });
+
+    expect(text).toBe(
+      "MODE: ranked\nANSWER_IN_SOURCES: yes (0.93)\n" +
+        `\n${separator}\nResult 1: https://docs.example.com/b\n\nbeta\n` +
+        `\n${separator}\nResult 2: https://docs.example.com/a\n\nalpha\n`,
+    );
   });
 });
 

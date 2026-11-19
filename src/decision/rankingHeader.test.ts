@@ -1,0 +1,85 @@
+/**
+ * Tests for the exact header text of a ranked or fallen-back response.
+ */
+
+import { describe, expect, it } from "vitest";
+import { rankingHeader } from "./rankingHeader";
+
+describe("rankingHeader", () => {
+  it("states the mode and a yes verdict with its probability", () => {
+    expect(
+      rankingHeader({ mode: "ranked", verdict: "yes", answerProbability: 0.934 }),
+    ).toBe("MODE: ranked\nANSWER_IN_SOURCES: yes (0.93)\n");
+  });
+
+  it("adds the closest-matches line after a no verdict", () => {
+    expect(
+      rankingHeader({ mode: "ranked", verdict: "no", answerProbability: 0.07 }),
+    ).toBe(
+      "MODE: ranked\n" +
+        "ANSWER_IN_SOURCES: no (0.07)\n" +
+        "NOTE: These are the closest matches; they probably do not answer the question.\n",
+    );
+  });
+
+  it("states search order and the reason", () => {
+    expect(
+      rankingHeader({
+        mode: "search-order",
+        note: "Results are in search order: the decision model is down.",
+      }),
+    ).toBe(
+      "MODE: search-order\nNOTE: Results are in search order: the decision model is down.\n",
+    );
+  });
+
+  it("is empty without a report", () => {
+    expect(rankingHeader(undefined)).toBe("");
+  });
+
+  it("states the answer mode and keeps the verdict line of a ranked answer", () => {
+    expect(
+      rankingHeader(
+        { mode: "ranked", verdict: "yes", answerProbability: 0.934 },
+        { answered: true },
+      ),
+    ).toBe("MODE: answer\nANSWER_IN_SOURCES: yes (0.93)\n");
+  });
+
+  it("states only the answer mode for an answer without a report", () => {
+    expect(rankingHeader(undefined, { answered: true })).toBe("MODE: answer\n");
+  });
+
+  it("states search order and the answer note without a report", () => {
+    expect(
+      rankingHeader(undefined, { note: "A written answer was unavailable: down." }),
+    ).toBe("MODE: search-order\nNOTE: A written answer was unavailable: down.\n");
+  });
+
+  it("puts the answer note after the verdict line of ranked results", () => {
+    expect(
+      rankingHeader(
+        { mode: "ranked", verdict: "yes", answerProbability: 0.9 },
+        { note: "A written answer was unavailable: down." },
+      ),
+    ).toBe(
+      "MODE: ranked\nANSWER_IN_SOURCES: yes (0.90)\nNOTE: A written answer was unavailable: down.\n",
+    );
+  });
+
+  it("puts the decision stage's note before the answer note", () => {
+    expect(
+      rankingHeader(
+        {
+          mode: "search-order",
+          note: "Results are in search order: the decision model is down.",
+        },
+        { note: "A written answer was unavailable: down." },
+      ),
+    ).toBe(
+      "MODE: search-order\n" +
+        "NOTE: Results are in search order: the decision model is down.\n" +
+        "NOTE: A written answer was unavailable: down.\n",
+    );
+  });
+});

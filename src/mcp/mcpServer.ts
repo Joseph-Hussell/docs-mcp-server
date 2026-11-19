@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { rankingHeader } from "../decision/rankingHeader";
 import { PipelineJobStatus } from "../pipeline/types";
 import { libraryNamesMatch } from "../store/types";
 import {
@@ -193,6 +194,13 @@ function createToolInputSchemas(config: AppConfig) {
         .describe("Library version (exact or X-Range, optional)."),
       query: z.string().trim().describe("Documentation search query."),
       limit: z.number().optional().default(5).describe("Maximum number of results."),
+      ranking: z
+        .enum(["auto", "off"])
+        .optional()
+        .default("auto")
+        .describe(
+          "'auto' orders the results by a decision model when the server has one configured; 'off' keeps search order.",
+        ),
     }),
     readPage: z.object({
       library: z.string().trim().describe("Library name."),
@@ -490,7 +498,7 @@ function createMcpServerInstance(
         destructiveHint: false,
       },
     },
-    async ({ library, version, query, limit }) => {
+    async ({ library, version, query, limit, ranking }) => {
       // Track MCP tool usage
       telemetry.track(TelemetryEvent.TOOL_USED, {
         tool: "search_docs",
@@ -502,11 +510,12 @@ function createMcpServerInstance(
       });
 
       try {
-        const result = await tools.search.execute({
+        const result = await tools.rankedSearch.execute({
           library,
           version,
           query,
           limit,
+          ranking,
           exactMatch: false, // Always false for MCP interface
         });
 
@@ -523,7 +532,7 @@ ${r.content}\n`,
             `No results found for '${query}' in ${library}. Try to use a different or more general query.`,
           );
         }
-        return createResponse(formattedResults.join(""));
+        return createResponse(rankingHeader(result.report) + formattedResults.join(""));
       } catch (error) {
         return createError(error);
       }

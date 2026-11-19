@@ -3,6 +3,11 @@
  * are created with the resolved configuration supplied by the entrypoint to
  * avoid internal config loading.
  */
+import {
+  createDecisionStage,
+  createRankedSearch,
+  type RankedSearchTool,
+} from "../decision";
 import type { IPipeline } from "../pipeline/trpc/interfaces";
 import { AutoDetectFetcher } from "../scraper/fetcher";
 import type { IDocumentManagement } from "../store/trpc/interfaces";
@@ -33,6 +38,8 @@ export interface McpServerTools {
   scrape: ScrapeTool;
   refresh: RefreshVersionTool;
   search: SearchTool;
+  /** The search with the decision stage; `search_docs` calls this one. */
+  rankedSearch: RankedSearchTool;
   listJobs: ListJobsTool;
   getJobInfo: GetJobInfoTool;
   cancelJob: CancelJobTool;
@@ -53,6 +60,12 @@ export async function initializeTools(
   pipeline: IPipeline,
   config: AppConfig,
 ): Promise<McpServerTools> {
+  // Built once: the stage takes its settings from the configuration.
+  const decisionStage = createDecisionStage(config);
+  const rankedSearch = createRankedSearch(
+    new SearchTool(docService),
+    () => decisionStage,
+  );
   const tools: McpServerTools = {
     listLibraries: new ListLibrariesTool(docService),
     listPages: new ListPagesTool(docService),
@@ -61,6 +74,7 @@ export async function initializeTools(
     scrape: new ScrapeTool(pipeline, config.scraper),
     refresh: new RefreshVersionTool(pipeline),
     search: new SearchTool(docService),
+    rankedSearch,
     listJobs: new ListJobsTool(pipeline),
     getJobInfo: new GetJobInfoTool(pipeline),
     cancelJob: new CancelJobTool(pipeline),

@@ -3,6 +3,7 @@ import path from "node:path";
 import envPaths from "env-paths";
 import yaml from "yaml";
 import { z } from "zod";
+import { FORK_DEFAULT_CONFIG, forkConfigShape } from "../fork/config";
 import {
   EMBEDDING_TEMPLATE_PLACEHOLDER,
   isValidEmbeddingTemplate,
@@ -263,6 +264,7 @@ export const DEFAULT_CONFIG = {
     subsequentSiblingsLimit: 2,
     maxChunkDistance: 3,
   },
+  ...FORK_DEFAULT_CONFIG,
 } as const;
 
 // --- Configuration Schema (Nested) ---
@@ -519,6 +521,7 @@ export const AppConfigSchema = z.object({
         .default(DEFAULT_CONFIG.assembly.maxChunkDistance),
     })
     .default(DEFAULT_CONFIG.assembly),
+  ...forkConfigShape,
 });
 
 const vectorDimensionExplicit = Symbol("vectorDimensionExplicit");

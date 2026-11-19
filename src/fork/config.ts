@@ -1,0 +1,20 @@
+/**
+ * Every configuration section the fork adds, collected in one place.
+ * `src/utils/config.ts` spreads {@link FORK_DEFAULT_CONFIG} into `DEFAULT_CONFIG`
+ * and {@link forkConfigShape} into `AppConfigSchema`, so each fork section gets
+ * its defaults, its validation, a place in the generated config file and
+ * environment variables named after its paths (`DOCS_MCP_DECISION_BASE_URL`).
+ * A new section is added here and in its feature's directory, not in
+ * `src/utils/config.ts`, which this file must not import.
+ */
+import { DECISION_DEFAULT_CONFIG, decisionConfigSchema } from "../decision/config";
+
+/** The defaults of every fork section, keyed by section. */
+export const FORK_DEFAULT_CONFIG = {
+  decision: DECISION_DEFAULT_CONFIG,
+};
+
+/** The schema of every fork section, keyed by section, for `z.object()`. */
+export const forkConfigShape = {
+  decision: decisionConfigSchema,
+};

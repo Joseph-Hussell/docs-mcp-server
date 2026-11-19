@@ -427,6 +427,23 @@ Settings for reassembling search results.
 | `precedingSiblingsLimit` | `1` | Number of preceding sibling chunks to include. |
 | `subsequentSiblingsLimit` | `2` | Number of subsequent sibling chunks to include. |
 
+### Decision Model (`decision`)
+
+Settings for the optional decision stage of the `search_docs` MCP tool, which orders the results with a decision model and states whether they contain the answer. [Decision Model](../guides/decision-model.md) explains the stage and how to serve a model. The CLI `search` command and the web UI keep search order.
+
+| Option | Default | Description |
+|:-------|:--------|:------------|
+| `baseUrl` | `""` | Address of the decision model server, without the route, such as `http://127.0.0.1:8741`. The server must serve `POST /v1/systemone`. Empty turns the stage off, and `search_docs` responds as without it. |
+| `apiKey` | `""` | Sent as a bearer token to the decision model server when not empty. |
+| `poolSize` | `50` | Results retrieved for ranking, from 1 to 100. When the caller's `limit` is larger, the stage retrieves `limit` results. Lower it for a server that handles one request at a time. |
+| `keep` | `8` | Results the model reads together to choose the order, from 1 to 15. `keep` times `excerptChars` must fit the model's context. |
+| `firstCutChars` | `1200` | Characters of each result the model reads when it grades the results one by one. `0` reads the whole result. |
+| `excerptChars` | `8000` | Characters of each kept result the model reads when it chooses the order. |
+| `answerThreshold` | `0.5` | Probability, from 0 to 1, at or above which the response says the answer is in the results. |
+| `maxConcurrency` | `16` | Grading requests in flight at the same time. |
+| `timeoutMs` | `20000` | Deadline for the whole stage (ms). When it passes, the results come back in search order. |
+| `retryAfterMs` | `30000` | After a failure, the stage is skipped for this long (ms) and then tried again. |
+
 ### Database (`db`)
 
 | Option | Default | Description |

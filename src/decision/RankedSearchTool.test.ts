@@ -1,0 +1,349 @@
+/**
+ * Tests for the wrapper around SearchTool: pass-through, wide retrieval,
+ * fail-open and the pause after a failure.
+ */
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { LibraryNotFoundInStoreError } from "../store/errors";
+import type { StoreSearchResult } from "../store/types";
+import type { SearchTool, SearchToolOptions } from "../tools/SearchTool";
+import type { DecisionRanker, RankOutcome } from "./DecisionRanker";
+import {
+  type DecisionStage,
+  type RankedSearchSettings,
+  RankedSearchTool,
+} from "./RankedSearchTool";
+import {
+  type DecisionClient,
+  DecisionResponseError,
+  DecisionUnavailableError,
+} from "./types";
+
+/** Results r1..rN in search order. */
+function results(count: number): StoreSearchResult[] {
+  return Array.from({ length: count }, (_, i) => ({
+    url: `https://docs.example.com/r${i + 1}`,
+    content: `r${i + 1}`,
+    score: 1 - i / 100,
+  }));
+}
+
+/** A search tool returning as many results as asked for, up to `available`. */
+function fakeSearch(available = 100) {
+  const execute = vi.fn(async (options: SearchToolOptions) => ({
+    results: results(Math.min(options.limit ?? 5, available)),
+  }));
+  return { tool: { execute } as unknown as SearchTool, execute };
+}
+
+/** A ranker that reverses the candidates and reports `probability`. */
+function fakeRanker(probability = 0.93) {
+  const rank = vi.fn(
+    async (_query: string, candidates: StoreSearchResult[]): Promise<RankOutcome> => ({
+      ordered: [...candidates].reverse(),
+      answerProbability: probability,
+    }),
+  );
+  return { ranker: { rank } as unknown as DecisionRanker, rank };
+}
+
+/** A ranker whose every call fails with `error`. */
+function failingRanker(error: unknown) {
+  const rank = vi.fn(async (): Promise<RankOutcome> => {
+    throw error;
+  });
+  return { ranker: { rank } as unknown as DecisionRanker, rank };
+}
+
+const settings: RankedSearchSettings = {
+  poolSize: 50,
+  answerThreshold: 0.5,
+  timeoutMs: 20_000,
+  retryAfterMs: 30_000,
+};
+
+/** A stage around `ranker`; the wrapper never calls the client directly. */
+function stageOf(
+  ranker: DecisionRanker,
+  overrides: Partial<RankedSearchSettings> = {},
+): DecisionStage {
+  return {
+    client: { decide: vi.fn() } as unknown as DecisionClient,
+    ranker,
+    settings: { ...settings, ...overrides },
+  };
+}
+
+const request = { library: "neon", query: "how do branches work", limit: 5 };
+const urls = (list: StoreSearchResult[]) => list.map((r) => r.content);
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("RankedSearchTool", () => {
+  it("passes through with the caller's limit and no report when no stage is configured", async () => {
+    const search = fakeSearch();
+    const getStage = vi.fn(() => null);
+    const tool = new RankedSearchTool(search.tool, getStage);
+
+    const result = await tool.execute({ ...request, limit: 3 });
+
+    expect(search.execute).toHaveBeenCalledExactlyOnceWith({ ...request, limit: 3 });
+    expect(result).toEqual({ results: results(3) });
+    expect(getStage).toHaveBeenCalledOnce();
+  });
+
+  it("passes through with no report and no model call when ranking is off", async () => {
+    const search = fakeSearch();
+    const { ranker, rank } = fakeRanker();
+    const stage = stageOf(ranker);
+    const tool = new RankedSearchTool(search.tool, () => stage);
+
+    const result = await tool.execute({ ...request, ranking: "off" });
+
+    expect(search.execute).toHaveBeenCalledExactlyOnceWith(request);
+    expect(result).toEqual({ results: results(5) });
+    expect(rank).not.toHaveBeenCalled();
+  });
+
+  it("retrieves the pool, or the caller's limit when that is larger", async () => {
+    const cases: Array<[limit: number | undefined, pool: number]> = [
+      [5, 50],
+      [undefined, 50],
+      [70, 70],
+    ];
+
+    for (const [limit, pool] of cases) {
+      const search = fakeSearch();
+      const stage = stageOf(fakeRanker().ranker);
+      const tool = new RankedSearchTool(search.tool, () => stage);
+
+      await tool.execute({ ...request, limit });
+
+      expect.soft(search.execute.mock.calls[0][0].limit, `limit ${limit}`).toBe(pool);
+    }
+  });
+
+  it("returns the caller's limit in the ranker's order with the verdict", async () => {
+    const cases: Array<[probability: number, verdict: "yes" | "no"]> = [
+      [0.93, "yes"],
+      [0.5, "yes"],
+      [0.07, "no"],
+    ];
+
+    for (const [probability, verdict] of cases) {
+      const stage = stageOf(fakeRanker(probability).ranker);
+      const tool = new RankedSearchTool(fakeSearch(12).tool, () => stage);
+
+      const result = await tool.execute(request);
+
+      expect.soft(urls(result.results)).toEqual(["r12", "r11", "r10", "r9", "r8"]);
+      expect
+        .soft(result.report, `probability ${probability}`)
+        .toEqual({ mode: "ranked", verdict, answerProbability: probability });
+    }
+  });
+
+  it("rethrows the search tool's errors without asking the model", async () => {
+    const error = new LibraryNotFoundInStoreError("nope", []);
+    const execute = vi.fn(async () => {
+      throw error;
+    });
+    const { ranker, rank } = fakeRanker();
+    const stage = stageOf(ranker);
+    const tool = new RankedSearchTool({ execute } as unknown as SearchTool, () => stage);
+
+    await expect(tool.execute(request)).rejects.toBe(error);
+    expect(rank).not.toHaveBeenCalled();
+  });
+
+  it("passes an invalid limit to the search tool as given", async () => {
+    const search = fakeSearch();
+    const { ranker, rank } = fakeRanker();
+    const stage = stageOf(ranker);
+    const tool = new RankedSearchTool(search.tool, () => stage);
+
+    await tool.execute({ ...request, limit: 0 });
+
+    expect(search.execute).toHaveBeenCalledExactlyOnceWith({ ...request, limit: 0 });
+    expect(rank).not.toHaveBeenCalled();
+  });
+
+  it("returns no report and asks no model when the search finds nothing", async () => {
+    const { ranker, rank } = fakeRanker();
+    const stage = stageOf(ranker);
+    const tool = new RankedSearchTool(fakeSearch(0).tool, () => stage);
+
+    const result = await tool.execute(request);
+
+    expect(result).toEqual({ results: [] });
+    expect(rank).not.toHaveBeenCalled();
+  });
+
+  it("falls back to search order with a note for each kind of failure", async () => {
+    const neverAnswers = vi.fn(
+      (_query: string, _candidates: StoreSearchResult[], signal?: AbortSignal) =>
+        new Promise<RankOutcome>((_, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason));
+        }),
+    );
+    const cases: Array<[label: string, ranker: DecisionRanker, note: RegExp]> = [
+      [
+        "unreachable",
+        failingRanker(new DecisionUnavailableError("could not reach the decision model"))
+          .ranker,
+        /^Results are in search order: could not reach the decision model\.$/,
+      ],
+      [
+        "unusable answer",
+        failingRanker(new DecisionResponseError("no answer to the question")).ranker,
+        /answer was unusable \(no answer to the question\)/,
+      ],
+      [
+        "deadline",
+        { rank: neverAnswers } as unknown as DecisionRanker,
+        /did not finish within 20 ms/,
+      ],
+      ["unexpected", failingRanker(new TypeError("bug")).ranker, /failed unexpectedly/],
+    ];
+
+    for (const [label, ranker, note] of cases) {
+      const stage = stageOf(ranker, { timeoutMs: 20 });
+      const tool = new RankedSearchTool(fakeSearch().tool, () => stage);
+
+      const result = await tool.execute(request);
+
+      expect.soft(urls(result.results), label).toEqual(["r1", "r2", "r3", "r4", "r5"]);
+      expect.soft(result.report?.mode, label).toBe("search-order");
+      expect.soft(result.report?.note, label).toMatch(note);
+    }
+  });
+
+  it("skips the stage while paused after a failure and tries again afterwards", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const search = fakeSearch();
+    const { ranker, rank } = failingRanker(new DecisionUnavailableError("down"));
+    const stage = stageOf(ranker);
+    const tool = new RankedSearchTool(search.tool, () => stage);
+    await tool.execute(request);
+
+    vi.setSystemTime(new Date("2026-01-01T00:00:20Z"));
+    const paused = await tool.execute(request);
+
+    expect(rank).toHaveBeenCalledOnce();
+    expect(search.execute).toHaveBeenLastCalledWith(request);
+    expect(urls(paused.results)).toEqual(["r1", "r2", "r3", "r4", "r5"]);
+    expect(paused.report?.mode).toBe("search-order");
+    expect(paused.report?.note).toMatch(/paused after a failure \(down\).* 10 s/);
+
+    rank.mockResolvedValueOnce({
+      ordered: results(50).reverse(),
+      answerProbability: 0.8,
+    });
+    vi.setSystemTime(new Date("2026-01-01T00:00:31Z"));
+    const retried = await tool.execute(request);
+
+    expect(rank).toHaveBeenCalledTimes(2);
+    expect(retried.report).toEqual({
+      mode: "ranked",
+      verdict: "yes",
+      answerProbability: 0.8,
+    });
+  });
+
+  it("uses a replaced stage's ranker and pool size on the next call, without the previous stage's pause", async () => {
+    const search = fakeSearch();
+    const stageA = stageOf(failingRanker(new DecisionUnavailableError("down")).ranker);
+    const working = fakeRanker(0.9);
+    const stageB = stageOf(working.ranker, { poolSize: 20 });
+    let current = stageA;
+    const tool = new RankedSearchTool(search.tool, () => current);
+    await tool.execute(request);
+
+    current = stageB;
+    const result = await tool.execute(request);
+
+    expect(working.rank).toHaveBeenCalledOnce();
+    expect(search.execute).toHaveBeenLastCalledWith({ ...request, limit: 20 });
+    expect(result.report?.mode).toBe("ranked");
+  });
+  it("reports a ranked result as working and a fall-back as failing, with the stage used", async () => {
+    const outcomes: unknown[] = [];
+    const stages: unknown[] = [];
+    const good = stageOf(fakeRanker().ranker);
+    const bad = stageOf(failingRanker(new DecisionUnavailableError("down")).ranker);
+    let current = good;
+    const tool = new RankedSearchTool(
+      fakeSearch().tool,
+      () => current,
+      (outcome, stage) => {
+        outcomes.push(outcome);
+        stages.push(stage);
+      },
+    );
+
+    await tool.execute(request);
+    current = bad;
+    await tool.execute(request);
+
+    expect(outcomes).toEqual([{ ok: true }, { ok: false, reason: "down" }]);
+    expect(stages[0]).toBe(good);
+    expect(stages[1]).toBe(bad);
+  });
+
+  it("reports nothing when the stage does not run", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const onOutcome = vi.fn();
+    const failing = stageOf(failingRanker(new DecisionUnavailableError("down")).ranker);
+    const cases: Array<[label: string, run: () => Promise<unknown>]> = [
+      [
+        "no stage",
+        () =>
+          new RankedSearchTool(fakeSearch().tool, () => null, onOutcome).execute(request),
+      ],
+      [
+        "ranking off",
+        () =>
+          new RankedSearchTool(fakeSearch().tool, () => failing, onOutcome).execute({
+            ...request,
+            ranking: "off",
+          }),
+      ],
+      [
+        "no results",
+        () =>
+          new RankedSearchTool(fakeSearch(0).tool, () => failing, onOutcome).execute(
+            request,
+          ),
+      ],
+    ];
+    for (const [label, run] of cases) {
+      await run();
+      expect.soft(onOutcome, label).not.toHaveBeenCalled();
+    }
+
+    const tool = new RankedSearchTool(fakeSearch().tool, () => failing, onOutcome);
+    await tool.execute(request);
+    onOutcome.mockClear();
+    await tool.execute(request);
+
+    expect(onOutcome, "while paused").not.toHaveBeenCalled();
+  });
+
+  it("returns the results when the outcome listener throws", async () => {
+    const stage = stageOf(fakeRanker().ranker);
+    const tool = new RankedSearchTool(
+      fakeSearch().tool,
+      () => stage,
+      () => {
+        throw new Error("listener broke");
+      },
+    );
+
+    const result = await tool.execute(request);
+
+    expect(result.report?.mode).toBe("ranked");
+  });
+});

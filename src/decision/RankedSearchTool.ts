@@ -1,0 +1,266 @@
+/**
+ * Wraps {@link SearchTool} with the decision stage: retrieve a wider pool, have
+ * the decision model order it, return the caller's `limit` in that order with a
+ * verdict on whether the results contain the answer. The stage fails open: any
+ * failure returns search order with a note and pauses the stage for a while.
+ */
+import type {
+  SearchTool,
+  SearchToolOptions,
+  SearchToolResult,
+} from "../tools/SearchTool";
+import { logger } from "../utils/logger";
+import type { DecisionRanker, RankOutcome } from "./DecisionRanker";
+import {
+  type DecisionClient,
+  DecisionResponseError,
+  DecisionUnavailableError,
+} from "./types";
+
+/** `SearchTool`'s limit when the caller gives none. */
+const DEFAULT_LIMIT = 5;
+
+/** What the decision stage did for one search. */
+export interface RankingReport {
+  /** `ranked` when the model ordered the results, `search-order` when the stage fell back. */
+  mode: "ranked" | "search-order";
+  /** Whether the results contain the answer; present when mode is `ranked`. */
+  verdict?: "yes" | "no";
+  /** Probability that the results contain the answer; present when mode is `ranked`. */
+  answerProbability?: number;
+  /** Why the results are in search order; present when mode is `search-order`. */
+  note?: string;
+}
+
+/** Options of a ranked search. */
+export interface RankedSearchOptions extends SearchToolOptions {
+  /** `auto` (default) ranks when a decision model is configured; `off` never does. */
+  ranking?: "auto" | "off";
+}
+
+/** Results of a ranked search. */
+export interface RankedSearchResult extends SearchToolResult {
+  /**
+   * Absent when no decision model is configured, when `ranking` is `off`, and
+   * when the search returned no results.
+   */
+  report?: RankingReport;
+}
+
+/** Settings of the wrapper; see the `decision` configuration section. */
+export interface RankedSearchSettings {
+  /** Results retrieved for ranking, or the caller's limit when that is larger. */
+  poolSize: number;
+  /** Probability at or above which the verdict is yes. */
+  answerThreshold: number;
+  /** Deadline for the whole stage (ms). */
+  timeoutMs: number;
+  /** Pause after a failure (ms). */
+  retryAfterMs: number;
+}
+
+/**
+ * Everything the decision stage needs for one search, built from one connection.
+ * A replaced stage takes effect on the next search, settings included.
+ */
+export interface DecisionStage {
+  /** The decision model's client; also used by later stages (answer checks). */
+  client: DecisionClient;
+  /** The ranker, built on `client`. */
+  ranker: DecisionRanker;
+  /** The wrapper's pool size, verdict threshold, deadline and pause. */
+  settings: RankedSearchSettings;
+}
+
+/** Whether one attempt of a stage worked, and why not when it did not. */
+export type StageOutcome = { ok: true } | { ok: false; reason: string };
+
+/** Told the outcome of each attempt of a stage, with the stage that produced it. */
+export type StageOutcomeListener<S> = (outcome: StageOutcome, stage: S) => void;
+
+/** A pause of the stage after a failure. */
+interface Pause {
+  until: number;
+  reason: string;
+}
+
+/** The stage did not finish within its deadline. */
+class DeadlineExceededError extends Error {
+  constructor(timeoutMs: number) {
+    super(`the decision model did not finish within ${timeoutMs} ms`);
+    this.name = "DeadlineExceededError";
+  }
+}
+
+/**
+ * Search with an optional decision stage. It never throws because of the stage;
+ * whatever `SearchTool.execute` throws reaches the caller unchanged.
+ */
+export class RankedSearchTool {
+  private readonly search: SearchTool;
+  private readonly getStage: () => DecisionStage | null;
+  private readonly onOutcome: StageOutcomeListener<DecisionStage> | undefined;
+  /** Pause after a failure, per stage object, so a replaced stage starts without one. */
+  private readonly pauses = new WeakMap<DecisionStage, Pause>();
+
+  /**
+   * @param search The search tool to wrap.
+   * @param getStage Returns the current decision stage, or `null` when no
+   *   decision model is configured. Called once per search; the stage it returns
+   *   is used for the whole search.
+   * @param onOutcome Told, with the stage used, `{ ok: true }` after a ranked result and
+   *   `{ ok: false, reason }` when the stage fails and falls back to search
+   *   order. Not called when the stage does not run: no stage, `ranking: "off"`,
+   *   no results, or while paused. An error it throws is logged and ignored.
+   */
+  constructor(
+    search: SearchTool,
+    getStage: () => DecisionStage | null,
+    onOutcome?: StageOutcomeListener<DecisionStage>,
+  ) {
+    this.search = search;
+    this.getStage = getStage;
+    this.onOutcome = onOutcome;
+  }
+
+  /**
+   * Searches and, when a decision model is configured and `ranking` is not `off`,
+   * re-orders the results with it.
+   * @param options The search options and `ranking`.
+   * @returns At most `limit` results and, when the stage ran, its report.
+   * @throws Whatever `SearchTool.execute` throws.
+   */
+  async execute(options: RankedSearchOptions): Promise<RankedSearchResult> {
+    const { ranking = "auto", ...searchOptions } = options;
+    const stage = this.getStage();
+    // An invalid limit goes to SearchTool as given, so the caller gets its error.
+    if (stage === null || ranking === "off" || !isValidLimit(searchOptions.limit)) {
+      return this.search.execute(searchOptions);
+    }
+    const { settings } = stage;
+
+    const pause = this.pauses.get(stage);
+    if (pause !== undefined && Date.now() < pause.until) {
+      const result = await this.search.execute(searchOptions);
+      if (result.results.length === 0) {
+        return result;
+      }
+      const seconds = Math.ceil((pause.until - Date.now()) / 1000);
+      return {
+        ...result,
+        report: searchOrder(
+          `the decision stage is paused after a failure (${pause.reason}); it is tried again in ${seconds} s`,
+        ),
+      };
+    }
+
+    const limit = searchOptions.limit ?? DEFAULT_LIMIT;
+    const pool = await this.search.execute({
+      ...searchOptions,
+      limit: Math.max(limit, settings.poolSize),
+    });
+    if (pool.results.length === 0) {
+      return pool;
+    }
+
+    const started = Date.now();
+    try {
+      const outcome = await this.rankWithDeadline(
+        stage,
+        searchOptions.query,
+        pool.results,
+      );
+      this.pauses.delete(stage);
+      const verdict =
+        outcome.answerProbability >= settings.answerThreshold ? "yes" : "no";
+      logger.debug(
+        `Decision stage ranked ${pool.results.length} results in ${Date.now() - started} ms (answer probability ${outcome.answerProbability.toFixed(2)})`,
+      );
+      this.report({ ok: true }, stage);
+      return {
+        ...pool,
+        results: outcome.ordered.slice(0, limit),
+        report: {
+          mode: "ranked",
+          verdict,
+          answerProbability: outcome.answerProbability,
+        },
+      };
+    } catch (error) {
+      const reason = describeFailure(error);
+      this.pauses.set(stage, {
+        until: Date.now() + settings.retryAfterMs,
+        reason,
+      });
+      logger.warn(`⚠️  Decision stage failed, returning search order: ${reason}`);
+      logger.debug(`Decision stage error: ${String(error)}`);
+      this.report({ ok: false, reason }, stage);
+      return {
+        ...pool,
+        results: pool.results.slice(0, limit),
+        report: searchOrder(reason),
+      };
+    }
+  }
+
+  /** Passes an outcome to the listener; a throwing listener never breaks the search. */
+  private report(outcome: StageOutcome, stage: DecisionStage): void {
+    try {
+      this.onOutcome?.(outcome, stage);
+    } catch (error) {
+      logger.debug(`Decision stage outcome listener failed: ${String(error)}`);
+    }
+  }
+
+  /** Runs the stage's ranker under one deadline, the stage's, that covers both steps. */
+  private async rankWithDeadline(
+    stage: DecisionStage,
+    query: string,
+    candidates: SearchToolResult["results"],
+  ): Promise<RankOutcome> {
+    const { timeoutMs } = stage.settings;
+    const controller = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new DeadlineExceededError(timeoutMs);
+        reject(error);
+        controller.abort(error);
+      }, timeoutMs);
+    });
+    try {
+      return await Promise.race([
+        stage.ranker.rank(query, candidates, controller.signal),
+        deadline,
+      ]);
+    } finally {
+      clearTimeout(timer);
+      // Cancels requests still in flight after a failure; harmless after success.
+      controller.abort();
+    }
+  }
+}
+
+/** A report for results returned in search order. */
+function searchOrder(reason: string): RankingReport {
+  return { mode: "search-order", note: `Results are in search order: ${reason}.` };
+}
+
+/** The reason for a failure of the stage, without the query. */
+function describeFailure(error: unknown): string {
+  if (
+    error instanceof DeadlineExceededError ||
+    error instanceof DecisionUnavailableError
+  ) {
+    return error.message;
+  }
+  if (error instanceof DecisionResponseError) {
+    return `the decision model's answer was unusable (${error.message})`;
+  }
+  return "the decision stage failed unexpectedly";
+}
+
+/** Whether `SearchTool` accepts the limit. */
+function isValidLimit(limit: unknown): boolean {
+  return limit === undefined || (typeof limit === "number" && limit >= 1 && limit <= 100);
+}

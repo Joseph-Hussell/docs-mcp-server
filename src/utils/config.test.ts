@@ -734,3 +734,101 @@ describe("config CLI helpers", () => {
     }
   });
 });
+
+describe("decision settings", () => {
+  it("defaults to no decision model, with the documented settings", () => {
+    const config = loadWithoutFile();
+
+    expect(config.decision).toEqual({
+      baseUrl: "",
+      apiKey: "",
+      poolSize: 50,
+      keep: 8,
+      firstCutChars: 1200,
+      excerptChars: 8000,
+      answerThreshold: 0.5,
+      maxConcurrency: 16,
+      timeoutMs: 20000,
+      retryAfterMs: 30000,
+    });
+  });
+
+  it("reads each decision setting from a variable named after its path", () => {
+    const cases: Array<
+      [name: string, value: string, setting: string, expected: unknown]
+    > = [
+      [
+        "DOCS_MCP_DECISION_BASE_URL",
+        "http://127.0.0.1:8741",
+        "decision.baseUrl",
+        "http://127.0.0.1:8741",
+      ],
+      ["DOCS_MCP_DECISION_BASE_URL", "", "decision.baseUrl", ""],
+      ["DOCS_MCP_DECISION_API_KEY", "decision-key", "decision.apiKey", "decision-key"],
+      ["DOCS_MCP_DECISION_POOL_SIZE", "20", "decision.poolSize", 20],
+      ["DOCS_MCP_DECISION_KEEP", "5", "decision.keep", 5],
+      ["DOCS_MCP_DECISION_FIRST_CUT_CHARS", "0", "decision.firstCutChars", 0],
+      ["DOCS_MCP_DECISION_EXCERPT_CHARS", "4000", "decision.excerptChars", 4000],
+      ["DOCS_MCP_DECISION_ANSWER_THRESHOLD", "0.7", "decision.answerThreshold", 0.7],
+      ["DOCS_MCP_DECISION_MAX_CONCURRENCY", "1", "decision.maxConcurrency", 1],
+      ["DOCS_MCP_DECISION_TIMEOUT_MS", "60000", "decision.timeoutMs", 60000],
+      ["DOCS_MCP_DECISION_RETRY_AFTER_MS", "5000", "decision.retryAfterMs", 5000],
+    ];
+
+    for (const [name, value, setting, expected] of cases) {
+      vi.stubEnv(name, value);
+      expect
+        .soft(getConfigValue(loadWithoutFile(), setting), `${name}=${value}`)
+        .toEqual(expected);
+      vi.stubEnv(name, undefined);
+    }
+  });
+
+  it("fails loading on a decision setting outside its range", () => {
+    const cases: Array<[name: string, value: string]> = [
+      ["DOCS_MCP_DECISION_POOL_SIZE", "0"],
+      ["DOCS_MCP_DECISION_POOL_SIZE", "101"],
+      ["DOCS_MCP_DECISION_ANSWER_THRESHOLD", "1.5"],
+      ["DOCS_MCP_DECISION_ANSWER_THRESHOLD", "-0.1"],
+      // keep plus the "none" option must fit in 16 choice options.
+      ["DOCS_MCP_DECISION_KEEP", "16"],
+      ["DOCS_MCP_DECISION_TIMEOUT_MS", "0"],
+    ];
+
+    for (const [name, value] of cases) {
+      vi.stubEnv(name, value);
+      expect.soft(() => loadWithoutFile(), `${name}=${value}`).toThrow();
+      vi.stubEnv(name, undefined);
+    }
+  });
+
+  it("loads a config file generated before the decision section and adds the section", () => {
+    const { decision: _decision, ...beforeDecision } = defaults;
+    fs.mkdirSync(managed.dir, { recursive: true });
+    fs.writeFileSync(
+      managedConfigPath(),
+      yaml.stringify({
+        ...beforeDecision,
+        scraper: { ...defaults.scraper, maxPages: 42 },
+      }),
+    );
+
+    const config = loadConfig({}, {});
+
+    expect(config.scraper.maxPages).toBe(42);
+    expect(config.decision).toEqual(defaults.decision);
+    expect(fs.readdirSync(managed.dir)).toEqual(["config.yaml"]);
+    const saved = yaml.parse(fs.readFileSync(managedConfigPath(), "utf8"));
+    expect(saved.decision).toEqual(defaults.decision);
+    expect(saved.scraper.maxPages).toBe(42);
+  });
+
+  it("does not write a decision API key from the environment to the generated config file", () => {
+    vi.stubEnv("DOCS_MCP_DECISION_API_KEY", "env-only-key");
+
+    const config = loadConfig({}, {});
+
+    expect(config.decision.apiKey).toBe("env-only-key");
+    expect(fs.readFileSync(managedConfigPath(), "utf8")).not.toContain("env-only-key");
+  });
+});
