@@ -7,6 +7,10 @@
  * the local bus, and the backend owns starting and stopping what it created.
  */
 
+import {
+  confirmEmbeddingStart,
+  recordEmbeddingStartAttempt,
+} from "../connections/applySavedConnections";
 import type { EventBusService } from "../events";
 import { RemoteEventProxy } from "../events/RemoteEventProxy";
 import { EVENTS_CONNECT_TIMEOUT_MS, PipelineClient } from "../pipeline/PipelineClient";
@@ -107,6 +111,7 @@ async function openLocal(options: OpenBackendOptions, closer: Closer): Promise<B
 
   const docService = new DocumentManagementService(eventBus, appConfig);
   closer.add(() => docService.shutdown());
+  recordEmbeddingStartAttempt();
   try {
     await docService.initialize();
   } catch (error) {
@@ -118,6 +123,7 @@ async function openLocal(options: OpenBackendOptions, closer: Closer): Promise<B
     }
     await options.onEmbeddingModelChange(error, docService);
   }
+  confirmEmbeddingStart();
 
   let pipeline: IPipeline | undefined;
   if (jobs) {

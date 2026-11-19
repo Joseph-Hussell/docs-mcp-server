@@ -9,6 +9,10 @@
 import { initTRPC } from "@trpc/server";
 import superjson from "superjson";
 import { z } from "zod";
+import {
+  connectionsErrorFormatter,
+  createConnectionsRouter,
+} from "../connections/trpc/router";
 import type { EventBusService } from "../events";
 import { createEventsRouter, type EventsTrpcContext } from "../events/trpc/router";
 import type { IPipeline } from "../pipeline/trpc/interfaces";
@@ -52,6 +56,7 @@ export interface AppRouterContextDeps {
 
 const t = initTRPC.context<AppRouterContext>().create({
   transformer: superjson,
+  errorFormatter: connectionsErrorFormatter,
 });
 
 /**
@@ -119,6 +124,7 @@ export function buildAppRouter() {
     ...removalRouter._def.procedures,
     ...searchRouter._def.procedures,
     ...createSystemHealthRouter(t)._def.procedures,
+    ...createConnectionsRouter(t)._def.procedures,
     events: createEventsRouter(t),
   });
 }

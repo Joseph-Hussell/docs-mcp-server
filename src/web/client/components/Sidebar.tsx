@@ -78,6 +78,10 @@ export function Sidebar() {
         <Icon name="i-settings" size="sm" />
         Settings
       </NavLink>
+      <NavLink to="/models" className={navClass}>
+        <Icon name="i-bolt" size="sm" />
+        Models
+      </NavLink>
 
       <div className="sidebar__spacer" />
 

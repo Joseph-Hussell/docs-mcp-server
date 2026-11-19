@@ -13,6 +13,8 @@ import {
 } from "vitest";
 import { startInProcessServer } from "../../test/in-process-server";
 import { withStore } from "../../test/test-helpers";
+import { applySavedConnections } from "../connections/applySavedConnections";
+import { SavedConnectionsFile } from "../connections/SavedConnectionsFile";
 import { EventBusService } from "../events/EventBusService";
 import { EventType } from "../events/types";
 import { PipelineManager } from "../pipeline/PipelineManager";
@@ -183,6 +185,53 @@ describe("openBackend", () => {
 
       await expect(backend.close()).rejects.toThrow("stuck");
       expect(shutdown).toHaveBeenCalledTimes(1);
+    });
+
+    describe("with newly saved embedding settings", () => {
+      let connections: SavedConnectionsFile;
+
+      beforeEach(() => {
+        connections = new SavedConnectionsFile(join(storePath, "connections.json"));
+        connections.write({
+          version: 1,
+          embedding: {
+            model: "openai:embeddinggemma-2",
+            apiKey: "saved-key",
+            start: { confirmed: false, attempts: 0 },
+          },
+        });
+        applySavedConnections({}, connections.path);
+      });
+
+      afterEach(() => {
+        // Clears the pending start for the tests that follow.
+        applySavedConnections({}, join(storePath, "missing.json"));
+      });
+
+      it("confirms the settings once the store opens", async () => {
+        const backend = await openBackend(localOptions());
+        await backend.close();
+
+        expect(connections.load().embedding?.start).toEqual({
+          confirmed: true,
+          attempts: 0,
+        });
+      });
+
+      it("leaves the attempt recorded when the store fails to open", async () => {
+        vi.spyOn(DocumentManagementService.prototype, "initialize").mockRejectedValueOnce(
+          new Error("cannot reach the embedding server"),
+        );
+
+        await expect(openBackend(localOptions())).rejects.toThrow(
+          "cannot reach the embedding server",
+        );
+
+        expect(connections.load().embedding?.start).toEqual({
+          confirmed: false,
+          attempts: 1,
+        });
+      });
     });
 
     it("closes once however often it is asked", async () => {

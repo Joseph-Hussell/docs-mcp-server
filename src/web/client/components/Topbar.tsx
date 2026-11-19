@@ -35,6 +35,7 @@ function useRouteTitle(): RouteTitle {
   if (pathname === "/jobs") return { title: "Jobs & Queue", crumb: "/ jobs" };
   if (pathname === "/search") return { title: "Search Playground", crumb: "/ search" };
   if (pathname === "/settings") return { title: "Settings", crumb: "/ settings" };
+  if (pathname === "/models") return { title: "Models", crumb: "/ models" };
   return { title: "Overview", crumb: "/ dashboard" };
 }
 

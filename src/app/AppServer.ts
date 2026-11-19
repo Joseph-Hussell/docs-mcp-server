@@ -21,6 +21,7 @@ import {
   protectedResourceMetadataPaths,
   protectedResourceMetadataUrl,
 } from "../auth/protectedResourceMetadata";
+import { createRegistryDeps, getConnectionRegistry } from "../connections";
 import type { JobsBackend } from "../services/backend";
 import {
   MCP_ENDPOINT_PATH,
@@ -114,6 +115,11 @@ export class AppServer {
       appConfig,
       this.mcpEndpointUrl,
       backend.workerUrl,
+    );
+    // One per process, shared by the MCP tools and the API's model connections
+    getConnectionRegistry(
+      appConfig,
+      createRegistryDeps(appConfig, backend.docService, Boolean(backend.workerUrl)),
     );
     const basePath = this.location.basePath;
     this.server = Fastify({

@@ -19,5 +19,5 @@ Open follow-ups for the React web interface in `src/web/client/`, and the reques
 
 - A separate status for re-indexing. A re-index shows as "indexing", like a first run.
 - Per-job dismiss, time-boxed history and pagination on the Jobs page. Clearing all finished jobs at once is enough.
-- Editing settings from the UI. The Settings page is a read-only view of how the process was started.
+- Editing settings from the UI. The Settings page is a read-only view of how the process was started. This fork makes one exception: the Models page edits the three model connections (embedding, decision and answer model), which it saves in `connections.json` rather than in `config.yaml`. Every other setting stays read-only, and `connections.editable: false` makes the Models page read-only too.
 - An "Assembled" view in the chunk explorer. The Search page already shows assembled, full-context results.

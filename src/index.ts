@@ -2,6 +2,7 @@
 process.setSourceMapsEnabled(true);
 
 import "dotenv/config";
+import "./connections/startup";
 import { sanitizeEnvironment } from "./utils/env";
 import { logger } from "./utils/logger";
 

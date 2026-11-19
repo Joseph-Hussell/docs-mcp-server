@@ -59,13 +59,22 @@ Only the flag and `DOCS_MCP_STORE_PATH` choose the directory. The `app.storePath
 
 ## Precedence
 
-Each setting takes its value from the first source in this list that sets it:
+Each setting takes its value from the first source in this table that sets it:
 
-1. Command-line flags
-2. Environment variables named after the setting, such as `DOCS_MCP_SERVER_PROTOCOL`
-3. Alias environment variables, such as `DOCS_MCP_PROTOCOL` or `PORT` (see [Aliases](#aliases))
-4. The config file
-5. Built-in defaults
+| Order | Source |
+|:------|:-------|
+| 1 | Command-line flags |
+| 2 | Environment variables named after the setting, such as `DOCS_MCP_SERVER_PROTOCOL`, including those a `.env` file in the working directory defines |
+| 3 | Alias environment variables, such as `DOCS_MCP_PROTOCOL` or `PORT` (see [Aliases](#aliases)) |
+| 4 | Model connections saved in the web UI (see [Saved Model Connections](#saved-model-connections)) |
+| 5 | The config file |
+| 6 | Built-in defaults |
+
+### Saved Model Connections
+
+The web UI saves the settings of the embedding, decision and answer model connections in `connections.json`, in the same directory as the default `config.yaml`, or at the path in `DOCS_MCP_CONNECTIONS_FILE`. The file holds keys, so the server writes it with owner-only permissions where the platform supports them. When the server starts, it sets the environment variable of each saved setting that the environment does not define, before it reads any other setting; the saved value therefore wins over the config file and loses to the environment and the command line. A setting whose variable the environment defines is read-only in the web UI. `connections.editable` turns saving off.
+
+Saved decision and answer settings take effect at once. When a connection is saved or cleared, a value of that connection that only the config file sets is not used again until the next start. Saved embedding settings take effect at the next start. A start that fails with newly saved embedding settings marks them rejected, and the next start runs on the embedding settings saved before them, or without saved embedding settings when there were none. [Model Connections](../guides/model-connections.md) describes the page, the variable behind each field and the restart guard.
 
 ## Environment Variables
 
@@ -111,6 +120,7 @@ These variables are not settings in the config file:
 |:---------|:------------|
 | `DOCS_MCP_CONFIG` | Path to an explicit config file (see [Using an Explicit Config File](#using-an-explicit-config-file)). |
 | `DOCS_MCP_STORE_PATH` | Data directory (see [Data Directory](#data-directory)). |
+| `DOCS_MCP_CONNECTIONS_FILE` | Path of the saved model connections file, instead of `connections.json` next to the default `config.yaml` (see [Saved Model Connections](#saved-model-connections)). |
 | `DOCS_MCP_ACCEPT_MODEL_CHANGE` | Set to `true` to confirm a changed embedding model without a prompt, deleting all stored vectors. `--accept-model-change` wins over it. See [Changing the Model](../guides/embedding-models.md#changing-the-model). |
 | `LOG_LEVEL` | `ERROR`, `WARN`, `INFO` or `DEBUG`. Without it, commands log at `INFO` in a terminal and `ERROR` otherwise. `--verbose` and `--quiet` win over it, and a server on stdio logs errors only. |
 | `OPENAI_API_KEY` and other provider credentials | Credentials of the embedding provider. See [Embedding Models](../guides/embedding-models.md#provider-credentials). |
@@ -463,6 +473,12 @@ Settings for the optional answer stage of the `search_docs` MCP tool, which has 
 | `supportThreshold` | `0.5` | With a decision model: probability of support, from 0 to 1, under which a statement of the answer is removed. |
 | `timeoutMs` | `60000` | Deadline for the stage (ms). When it passes, the results come back with a note. |
 | `retryAfterMs` | `30000` | After the model was unreachable or missed the deadline, the stage is skipped for this long (ms) and then tried again. |
+
+### Model Connections (`connections`)
+
+| Option | Default | Description |
+|:-------|:--------|:------------|
+| `editable` | `true` | Whether the web UI may save and clear model connections and test settings that are not saved. With `false`, the web UI shows the connections and their state, read-only. Saving is also refused in read-only mode and in a process that delegates its work to a separate worker. |
 
 ### Database (`db`)
 

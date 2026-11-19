@@ -3,18 +3,12 @@
  * are created with the resolved configuration supplied by the entrypoint to
  * avoid internal config loading.
  */
-import {
-  createDecisionStage,
-  createRankedSearch,
-  type RankedSearchTool,
-} from "../decision";
-import {
-  createAnswerStage,
-  createLibrarianSearch,
-  type LibrarianSearchTool,
-} from "../librarian";
+import { createRegistryDeps, getConnectionRegistry } from "../connections";
+import { createRankedSearch, type RankedSearchTool } from "../decision";
+import { createLibrarianSearch, type LibrarianSearchTool } from "../librarian";
 import type { IPipeline } from "../pipeline/trpc/interfaces";
 import { AutoDetectFetcher } from "../scraper/fetcher";
+import { DocumentManagementClient } from "../store/DocumentManagementClient";
 import type { IDocumentManagement } from "../store/trpc/interfaces";
 import {
   CancelJobTool,
@@ -66,12 +60,19 @@ export async function initializeTools(
   pipeline: IPipeline,
   config: AppConfig,
 ): Promise<McpServerTools> {
-  // Built once: both stages take their settings from the configuration.
-  const decisionStage = createDecisionStage(config);
-  const answerStage = createAnswerStage(config, decisionStage?.client ?? null);
+  // The server's registry when it created one first; otherwise this process's.
+  const registry = getConnectionRegistry(
+    config,
+    createRegistryDeps(
+      config,
+      docService,
+      docService instanceof DocumentManagementClient,
+    ),
+  );
   const rankedSearch = createRankedSearch(
     new SearchTool(docService),
-    () => decisionStage,
+    () => registry.decisionStage(),
+    (outcome, stage) => registry.report("decision", outcome, stage),
   );
   const tools: McpServerTools = {
     listLibraries: new ListLibrariesTool(docService),
@@ -82,7 +83,11 @@ export async function initializeTools(
     refresh: new RefreshVersionTool(pipeline),
     search: new SearchTool(docService),
     rankedSearch,
-    librarianSearch: createLibrarianSearch(rankedSearch, () => answerStage),
+    librarianSearch: createLibrarianSearch(
+      rankedSearch,
+      () => registry.answerStage(),
+      (outcome, stage) => registry.report("answer", outcome, stage),
+    ),
     listJobs: new ListJobsTool(pipeline),
     getJobInfo: new GetJobInfoTool(pipeline),
     cancelJob: new CancelJobTool(pipeline),

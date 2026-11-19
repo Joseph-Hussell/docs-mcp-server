@@ -15,6 +15,7 @@ import { useLiveInvalidation } from "./hooks/useLiveInvalidation";
 import Jobs from "./pages/Jobs";
 import Libraries from "./pages/Libraries";
 import LibraryDetail from "./pages/LibraryDetail";
+import Models from "./pages/Models";
 import Overview from "./pages/Overview";
 import Search from "./pages/Search";
 import Settings from "./pages/Settings";
@@ -55,6 +56,7 @@ export function App() {
           <Route path="jobs" element={<Jobs />} />
           <Route path="search" element={<Search />} />
           <Route path="settings" element={<Settings />} />
+          <Route path="models" element={<Models />} />
         </Route>
       </Routes>
     </AppProviders>

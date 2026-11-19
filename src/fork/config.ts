@@ -7,17 +7,23 @@
  * A new section is added here and in its feature's directory, not in
  * `src/utils/config.ts`, which this file must not import.
  */
+import {
+  CONNECTIONS_DEFAULT_CONFIG,
+  connectionsConfigSchema,
+} from "../connections/config";
 import { DECISION_DEFAULT_CONFIG, decisionConfigSchema } from "../decision/config";
 import { LIBRARIAN_DEFAULT_CONFIG, librarianConfigSchema } from "../librarian/config";
 
 /** The defaults of every fork section, keyed by section. */
 export const FORK_DEFAULT_CONFIG = {
+  connections: CONNECTIONS_DEFAULT_CONFIG,
   decision: DECISION_DEFAULT_CONFIG,
   librarian: LIBRARIAN_DEFAULT_CONFIG,
 };
 
 /** The schema of every fork section, keyed by section, for `z.object()`. */
 export const forkConfigShape = {
+  connections: connectionsConfigSchema,
   decision: decisionConfigSchema,
   librarian: librarianConfigSchema,
 };

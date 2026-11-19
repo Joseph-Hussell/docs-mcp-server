@@ -14,6 +14,7 @@ For a deployment that other people or other machines can reach:
 
 - Enable [authentication](./authentication.md) on the MCP endpoint.
 - Put the web UI and the API behind a reverse proxy's sign-in, or keep them on a private network. Authentication does not cover them. See [Protecting the Web UI and API](./reverse-proxy.md#protecting-the-web-ui-and-api).
+- Supply model keys through the environment or a secret manager, or set `connections.editable` to `false`, when people who reach the web UI should not change which models the server uses. See [Model Connections](#model-connections).
 - Keep a separate worker and the coordinators' `--server-url` link on a private network. That link has no authentication.
 - Terminate TLS at a reverse proxy. The server itself speaks plain HTTP.
 - Leave `allowPrivateNetworks` off. Name the internal hosts or ranges the scraper needs in `allowedHosts` or `allowedCidrs`.
@@ -29,6 +30,25 @@ The MCP endpoint also checks the browser `Origin` header. It accepts loopback or
 The API at `/api` and its WebSocket apply the same origin check when the server binds a loopback address, where no proxy stands between the server and a local browser. On other binds they rely on the reverse proxy or the private network in front of the server.
 
 [What Authentication Protects](./authentication.md#what-authentication-protects) lists each surface and how to protect the ones authentication does not cover. `createHostPolicy` and `createOriginPolicy` in [src/app/originPolicy.ts](../../src/app/originPolicy.ts) implement both checks.
+
+## Model Connections
+
+The web UI's model connections page and its API procedures (`getModelConnections`, `testModelConnection`, `saveModelConnection`, `clearModelConnection`) let anyone who reaches the UI change which embedding, decision and answer models the server uses, and send test requests to a model address they enter. The same people can already start crawls and remove libraries; a reverse proxy's sign-in or a private network keeps them out.
+
+Keys are bound to an address, so someone who reaches the page cannot read a key or send it elsewhere:
+
+- No view, error, API response or log line contains a key. The page shows only whether a key is set and where it comes from.
+- Saving a new address without a new key drops the saved key.
+- While a connection's key comes from the environment, its address cannot be changed in the UI.
+- A test of unsaved settings against a new address without a key sends no key, neither the saved one nor one from the environment.
+
+In a separate worker process, which serves the API to its coordinators, only the embedding connection has an effect: the worker runs no `search_docs`.
+
+These rules do not stop someone from replacing a model with one of their own. `connections.editable: false` (`DOCS_MCP_CONNECTIONS_EDITABLE=false`) refuses saving, clearing and testing unsaved settings while the page still shows the connections and their state. Read-only mode and a process that delegates its work to a separate worker refuse them too.
+
+A test may target any address, private ones included, because model servers often run on loopback or a private network; `scraper.security.network` does not apply to it. A failed test reports the HTTP status and, only when the response has a known error shape (`{ "error": { "message": … } }`, or vLLM's `{ "object": "error", "message": … }`), that message cut to 300 characters. No other part of a response reaches the caller, so a test cannot read an internal page.
+
+Saved settings, keys included, are stored unencrypted in `connections.json` in the configuration directory, with owner-only permissions where the platform supports them, which is the same exposure as a `.env` file. Supplying keys through the environment keeps them out of that file. [Model Connections](../guides/model-connections.md) describes the page and the variable behind each field.
 
 ## Outbound Network Access
 

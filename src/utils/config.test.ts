@@ -833,6 +833,30 @@ describe("decision settings", () => {
   });
 });
 
+describe("connections settings", () => {
+  it("lets the model connections page edit by default", () => {
+    expect(loadWithoutFile().connections).toEqual({ editable: true });
+  });
+
+  it("reads connections.editable from DOCS_MCP_CONNECTIONS_EDITABLE", () => {
+    const cases: Array<[value: string, expected: boolean]> = [
+      ["false", false],
+      ["0", false],
+      ["off", false],
+      ["true", true],
+      ["1", true],
+    ];
+
+    for (const [value, expected] of cases) {
+      vi.stubEnv("DOCS_MCP_CONNECTIONS_EDITABLE", value);
+      expect
+        .soft(getConfigValue(loadWithoutFile(), "connections.editable"), value)
+        .toBe(expected);
+      vi.stubEnv("DOCS_MCP_CONNECTIONS_EDITABLE", undefined);
+    }
+  });
+});
+
 describe("librarian settings", () => {
   it("defaults to no answer model, with the documented settings", () => {
     const config = loadWithoutFile();
