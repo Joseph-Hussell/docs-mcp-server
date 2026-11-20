@@ -3,7 +3,12 @@
  */
 import { describe, expect, it } from "vitest";
 import { PageOutcome } from "../scraper/types";
-import { buildRunReport, type PageRecord, type RunContext } from "./IndexReport";
+import {
+  buildRunReport,
+  indexReportFileSchema,
+  type PageRecord,
+  type RunContext,
+} from "./IndexReport";
 
 const context: RunContext = {
   kind: "index",
@@ -72,6 +77,7 @@ describe("buildRunReport", () => {
       unsupported: 1,
       failed: 1,
       skippedByCheck: 1,
+      unchangedBy: { siteAnswer: 1, sameContent: 0, sitemapDate: 0 },
     });
     expect(report.failed).toEqual({ total: 1, entries: ["https://s.dev/f"] });
     expect(report.empty).toEqual({ total: 1, entries: ["https://s.dev/e"] });
@@ -317,5 +323,99 @@ describe("buildRunReport", () => {
 
   it("leaves out the sitemap without seeds", () => {
     expect(buildRunReport([], context).sitemap).toBeUndefined();
+  });
+
+  it("counts unchanged pages by reason, a record without one as the site's answer", () => {
+    const report = buildRunReport(
+      [
+        other("https://s.dev/a", PageOutcome.Unchanged),
+        { ...other("https://s.dev/b", PageOutcome.Unchanged), unchangedBy: "siteAnswer" },
+        {
+          url: "https://s.dev/c",
+          resultUrl: "https://s.dev/c",
+          outcome: PageOutcome.Unchanged,
+          unchangedBy: "sameContent",
+        },
+        {
+          url: "https://s.dev/d.md",
+          resultUrl: "https://s.dev/d",
+          outcome: PageOutcome.Unchanged,
+          unchangedBy: "sitemapDate",
+        },
+      ],
+      context,
+    );
+
+    expect(report.pages.unchanged).toBe(4);
+    expect(report.pages.unchangedBy).toEqual({
+      siteAnswer: 2,
+      sameContent: 1,
+      sitemapDate: 1,
+    });
+  });
+
+  it("counts a page stored in one representation and unchanged in another as stored", () => {
+    const report = buildRunReport(
+      [
+        stored("https://s.dev/a", { url: "https://s.dev/a.md", markdown: true }),
+        {
+          url: "https://s.dev/a",
+          resultUrl: "https://s.dev/a",
+          outcome: PageOutcome.Unchanged,
+          unchangedBy: "sameContent",
+          additional: true,
+        },
+      ],
+      context,
+    );
+
+    expect(report.pages).toMatchObject({ stored: 1, unchanged: 0 });
+  });
+
+  it("counts a page skipped by date under two URLs once", () => {
+    const skippedByDate = (url: string): PageRecord => ({
+      url,
+      resultUrl: "https://s.dev/a",
+      outcome: PageOutcome.Unchanged,
+      unchangedBy: "sitemapDate",
+    });
+
+    const report = buildRunReport(
+      [skippedByDate("https://s.dev/a.md"), skippedByDate("https://s.dev/a")],
+      context,
+    );
+
+    expect(report.pages.unchanged).toBe(1);
+    expect(report.pages.unchangedBy?.sitemapDate).toBe(1);
+  });
+
+  it("carries the sitemap dates and the state of the checks given", () => {
+    const sitemapDates = {
+      used: true,
+      stored: 38,
+      dated: 35,
+      skipped: 30,
+      contradicted: 0,
+    };
+    const freshness = {
+      checkedAt: "2026-11-19T20:20:12.000Z",
+      sitemapDatesTrusted: true,
+    };
+
+    const report = buildRunReport([], { ...context, sitemapDates, freshness });
+
+    expect(report.sitemapDates).toEqual(sitemapDates);
+    expect(report.freshness).toEqual(freshness);
+  });
+
+  it("reads a report file written before the reasons, the dates and the state existed", () => {
+    const { unchangedBy: _reasons, ...pages } = buildRunReport([], context).pages;
+    const old = { index: { ...buildRunReport([], context), pages } };
+
+    const parsed = indexReportFileSchema.safeParse(JSON.parse(JSON.stringify(old)));
+
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.index?.pages.unchangedBy).toBeUndefined();
+    expect(parsed.data?.index?.freshness).toBeUndefined();
   });
 });

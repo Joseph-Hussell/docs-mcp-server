@@ -98,7 +98,8 @@ export class PipelineManager implements IPipeline {
     // ScraperService needs a registry. We create one internally for the manager.
     const registry = new ScraperRegistry(this.appConfig);
     this.scraperService = new ScraperService(registry);
-    this.ingestion = createIngestion(this.appConfig);
+    // Fork: the store gives each run the stored copies its pages are compared with.
+    this.ingestion = createIngestion(this.appConfig, process.env, this.store);
   }
 
   /**
@@ -586,6 +587,8 @@ export class PipelineManager implements IPipeline {
           // Carried so a withdrawn representation does not read as a withdrawn
           // page: the scraper asks this address before deleting anything.
           identityUrl: page.content_url ? page.url : undefined,
+          // Fork: when the stored copy was written, for the sitemap-date check.
+          storedAt: page.updated_at,
         }));
         // Get stored scraper options to retrieve the source URL and other options
         const storedOptions = await this.store.getScraperOptions(versionId);

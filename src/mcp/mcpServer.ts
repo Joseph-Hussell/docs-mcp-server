@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { rankingHeader } from "../decision/rankingHeader";
+import { type AnswerHeaderState, rankingHeader } from "../decision/rankingHeader";
 import { serializeAnswer } from "../librarian/answerFormat";
 import { noLibraryResponse } from "../libraries/noLibraryResponse";
 import { formatIndexReport } from "../pageChecks/formatIndexReport";
@@ -572,11 +572,24 @@ function createMcpServerInstance(
               : { name: result.library, probability: result.chosenProbability },
           alsoSearched: result.alsoSearched,
         };
+        // Fork: the CHECKED line, looked up only for a response whose header prints anyway.
+        const withChecked = async (
+          report: typeof result.report,
+          state: AnswerHeaderState,
+        ): Promise<AnswerHeaderState> =>
+          tools.checkedAt === undefined || rankingHeader(report, state) === ""
+            ? state
+            : { ...state, checkedAt: await tools.checkedAt(result.library, version) };
 
         if (result.answer) {
           // A blank line separates the header from the answer, as from result blocks.
+          const state = await withChecked(result.report, {
+            answered: true,
+            retrievalNote: result.retrievalNote,
+            ...libraryLines,
+          });
           return createResponse(
-            `${rankingHeader(result.report, { answered: true, retrievalNote: result.retrievalNote, ...libraryLines })}\n${serializeAnswer(result.answer)}`,
+            `${rankingHeader(result.report, state)}\n${serializeAnswer(result.answer)}`,
           );
         }
 
@@ -590,23 +603,25 @@ ${r.content}\n`,
 
         if (formattedResults.length === 0) {
           // Empty without a fallback, so that response is unchanged.
+          const state = await withChecked(undefined, {
+            retrievalNote: result.retrievalNote,
+            ...libraryLines,
+          });
           return createResponse(
-            rankingHeader(undefined, {
-              retrievalNote: result.retrievalNote,
-              ...libraryLines,
-            }) +
+            rankingHeader(undefined, state) +
               `No results found for '${query}' in ${result.library}. Try to use a different or more general query.`,
           );
         }
+        const state = await withChecked(result.report, {
+          note: result.answerNote,
+          retrievalNote: result.retrievalNote,
+          ...libraryLines,
+          agentTextResults: result.results.flatMap((r, i) =>
+            r.agentText ? [i + 1] : [],
+          ),
+        });
         return createResponse(
-          rankingHeader(result.report, {
-            note: result.answerNote,
-            retrievalNote: result.retrievalNote,
-            ...libraryLines,
-            agentTextResults: result.results.flatMap((r, i) =>
-              r.agentText ? [i + 1] : [],
-            ),
-          }) + formattedResults.join(""),
+          rankingHeader(result.report, state) + formattedResults.join(""),
         );
       } catch (error) {
         return createError(error);

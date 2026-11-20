@@ -1020,6 +1020,20 @@ describe("PipelineManager", () => {
       );
     });
 
+    it("gives each queued page the time its stored copy was written", async () => {
+      await seedVersion("libA", "1.0", VersionStatus.COMPLETED, { pages });
+
+      const jobId = await manager.enqueueRefreshJob("libA", "1.0");
+
+      const queue = (await manager.getJob(jobId))?.scraperOptions?.initialQueue ?? [];
+      expect(queue).toHaveLength(2);
+      for (const item of queue) {
+        expect
+          .soft(item.storedAt, item.url)
+          .toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+      }
+    });
+
     it("rejects a version without pages, naming the library as it is stored", async () => {
       const cases = [
         { stored: "libA", requested: "libA", version: "1.0", message: "libA@1.0" },

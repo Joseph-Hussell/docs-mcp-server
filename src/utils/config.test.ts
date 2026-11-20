@@ -1045,6 +1045,90 @@ describe("connections settings", () => {
   });
 });
 
+describe("refresh settings", () => {
+  it("defaults to the documented settings", () => {
+    expect(loadWithoutFile().refresh).toEqual({
+      intervalHours: 168,
+      tickMinutes: 15,
+      startupDelayMinutes: 5,
+      retryHours: 24,
+      useSitemapDates: true,
+      sitemapDateMarginHours: 24,
+      fullCheckDays: 30,
+    });
+  });
+
+  it("reads each refresh setting from a variable named after its path", () => {
+    const cases: Array<
+      [name: string, value: string, setting: string, expected: unknown]
+    > = [
+      ["DOCS_MCP_REFRESH_INTERVAL_HOURS", "0", "refresh.intervalHours", 0],
+      ["DOCS_MCP_REFRESH_INTERVAL_HOURS", "0.01", "refresh.intervalHours", 0.01],
+      ["DOCS_MCP_REFRESH_TICK_MINUTES", "1", "refresh.tickMinutes", 1],
+      ["DOCS_MCP_REFRESH_STARTUP_DELAY_MINUTES", "0", "refresh.startupDelayMinutes", 0],
+      ["DOCS_MCP_REFRESH_RETRY_HOURS", "0.5", "refresh.retryHours", 0.5],
+      [
+        "DOCS_MCP_REFRESH_SITEMAP_DATE_MARGIN_HOURS",
+        "720",
+        "refresh.sitemapDateMarginHours",
+        720,
+      ],
+      ["DOCS_MCP_REFRESH_FULL_CHECK_DAYS", "365", "refresh.fullCheckDays", 365],
+    ];
+
+    for (const [name, value, setting, expected] of cases) {
+      vi.stubEnv(name, value);
+      expect
+        .soft(getConfigValue(loadWithoutFile(), setting), `${name}=${value}`)
+        .toEqual(expected);
+      vi.stubEnv(name, undefined);
+    }
+  });
+
+  it("reads refresh.useSitemapDates from DOCS_MCP_REFRESH_USE_SITEMAP_DATES", () => {
+    const cases: Array<[value: string, expected: boolean]> = [
+      ["false", false],
+      ["0", false],
+      ["no", false],
+      ["off", false],
+      ["", false],
+      ["true", true],
+      ["1", true],
+    ];
+
+    for (const [value, expected] of cases) {
+      vi.stubEnv("DOCS_MCP_REFRESH_USE_SITEMAP_DATES", value);
+      expect
+        .soft(getConfigValue(loadWithoutFile(), "refresh.useSitemapDates"), value)
+        .toBe(expected);
+      vi.stubEnv("DOCS_MCP_REFRESH_USE_SITEMAP_DATES", undefined);
+    }
+  });
+
+  it("fails loading on a refresh setting outside its range", () => {
+    const cases: Array<[name: string, value: string]> = [
+      ["DOCS_MCP_REFRESH_INTERVAL_HOURS", "-1"],
+      ["DOCS_MCP_REFRESH_INTERVAL_HOURS", "8761"],
+      ["DOCS_MCP_REFRESH_TICK_MINUTES", "0.5"],
+      ["DOCS_MCP_REFRESH_TICK_MINUTES", "1441"],
+      ["DOCS_MCP_REFRESH_STARTUP_DELAY_MINUTES", "-1"],
+      ["DOCS_MCP_REFRESH_STARTUP_DELAY_MINUTES", "1441"],
+      ["DOCS_MCP_REFRESH_RETRY_HOURS", "-1"],
+      ["DOCS_MCP_REFRESH_RETRY_HOURS", "8761"],
+      ["DOCS_MCP_REFRESH_SITEMAP_DATE_MARGIN_HOURS", "-1"],
+      ["DOCS_MCP_REFRESH_SITEMAP_DATE_MARGIN_HOURS", "721"],
+      ["DOCS_MCP_REFRESH_FULL_CHECK_DAYS", "0.5"],
+      ["DOCS_MCP_REFRESH_FULL_CHECK_DAYS", "366"],
+    ];
+
+    for (const [name, value] of cases) {
+      vi.stubEnv(name, value);
+      expect.soft(() => loadWithoutFile(), `${name}=${value}`).toThrow();
+      vi.stubEnv(name, undefined);
+    }
+  });
+});
+
 describe("librarian settings", () => {
   it("defaults to no answer model, with the documented settings", () => {
     const config = loadWithoutFile();

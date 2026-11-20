@@ -919,6 +919,145 @@ describe("search_docs library resolution", () => {
   });
 });
 
+describe("search_docs CHECKED line", () => {
+  const separator = "-".repeat(60);
+  const twoResults = {
+    results: [
+      { url: "https://docs.example.com/a", content: "alpha", score: 0.9 },
+      { url: "https://docs.example.com/b", content: "beta", score: 0.8 },
+    ],
+  };
+  const blocks =
+    `\n${separator}\nResult 1: https://docs.example.com/a\n\nalpha\n` +
+    `\n${separator}\nResult 2: https://docs.example.com/b\n\nbeta\n`;
+  const checked = "CHECKED: 2026-11-12 (7 days ago)\n";
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-19T12:00:00Z") });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /**
+   * Calls search_docs with a `checkedAt` lookup giving `date`, a decision
+   * model keeping search order when `answerProbability` is given, and an
+   * answer stage writing `answer` when given.
+   */
+  async function searchWith(options: {
+    date?: Date;
+    answerProbability?: number;
+    answer?: LibrarianAnswer;
+    results?: typeof twoResults;
+    keywordFallback?: string;
+  }) {
+    const stage: DecisionStage | null =
+      options.answerProbability === undefined
+        ? null
+        : {
+            client: { decide: vi.fn() } as unknown as DecisionClient,
+            ranker: {
+              rank: vi.fn(async (_query: string, candidates: unknown[]) => ({
+                ordered: candidates,
+                answerProbability: options.answerProbability,
+              })),
+            } as unknown as DecisionRanker,
+            settings: rankedSearchSettings,
+          };
+    const { answer } = options;
+    const answerStage: AnswerStage | null =
+      answer === undefined
+        ? null
+        : {
+            answerer: {
+              answer: vi.fn(async () => answer),
+            } as unknown as LibrarianAnswerer,
+            settings: { sourceLimit: 5, timeoutMs: 1000, retryAfterMs: 30_000 },
+          };
+    const rankedSearch = new RankedSearchTool(mockTools.search, () => stage);
+    const librarianSearch = new LibrarianSearchTool(rankedSearch, () => answerStage);
+    const checkedAt = vi.fn(async () => options.date);
+    const tools = {
+      ...mockTools,
+      rankedSearch,
+      librarianSearch,
+      resolvingSearch: resolvingOver(librarianSearch, () => stage),
+      checkedAt,
+    } as McpServerTools;
+    vi.mocked(mockTools.search.execute).mockImplementationOnce(async () => {
+      if (options.keywordFallback !== undefined) {
+        recordKeywordFallback(options.keywordFallback);
+      }
+      return options.results ?? twoResults;
+    });
+    const client = await connectClient(createMcpServerFactory(tools, mockConfig)());
+    const result = await client.callTool({
+      name: "search_docs",
+      arguments: { library: "neon", version: "1.x", query: "branches" },
+    });
+    const text = (result.content as Array<{ text: string }>)
+      .map((part) => part.text)
+      .join("\n");
+    return { text, checkedAt };
+  }
+
+  it("states when the searched version was last checked in a ranked response", async () => {
+    const { text, checkedAt } = await searchWith({
+      date: new Date("2026-11-12T03:00:00Z"),
+      answerProbability: 0.93,
+    });
+
+    expect(text).toBe(`MODE: ranked\n${checked}ANSWER_IN_SOURCES: yes (0.93)\n${blocks}`);
+    expect(checkedAt).toHaveBeenCalledWith("neon", "1.x");
+  });
+
+  it("states it in the header of a written answer", async () => {
+    const answer: LibrarianAnswer = {
+      status: "answered",
+      kind: "howto",
+      answer: "Use alpha [1].",
+      code: [],
+      caveats: [],
+      sources: [{ n: 1, url: "https://docs.example.com/a" }],
+      readMore: [],
+    };
+
+    const { text } = await searchWith({ date: new Date("2026-11-12T03:00:00Z"), answer });
+
+    expect(text.startsWith(`MODE: answer\n${checked}\nSTATUS: answered`)).toBe(true);
+  });
+
+  it("states it before the no-results line when a header prints", async () => {
+    const { text } = await searchWith({
+      date: new Date("2026-11-12T03:00:00Z"),
+      results: { results: [] },
+      keywordFallback: "the embedding model could not be reached",
+    });
+
+    expect(text).toBe(
+      `MODE: search-order\n${checked}` +
+        "NOTE: Keyword search only: the embedding model could not be reached. Results can miss pages that use other words than the query.\n" +
+        "No results found for 'branches' in neon. Try to use a different or more general query.",
+    );
+  });
+
+  it("leaves a response without a header unchanged, without looking the date up", async () => {
+    const { text, checkedAt } = await searchWith({
+      date: new Date("2026-11-12T03:00:00Z"),
+    });
+
+    expect(text).toBe(blocks);
+    expect(checkedAt).not.toHaveBeenCalled();
+  });
+
+  it("leaves the line out when the lookup finds no date", async () => {
+    const { text } = await searchWith({ answerProbability: 0.93 });
+
+    expect(text).toBe(`MODE: ranked\nANSWER_IN_SOURCES: yes (0.93)\n${blocks}`);
+  });
+});
+
 describe("describe_library", () => {
   it("formats the description, the family and the libraries searched together", async () => {
     vi.mocked(mockTools.describeLibrary.execute).mockResolvedValueOnce({

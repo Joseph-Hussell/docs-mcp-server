@@ -7,6 +7,7 @@ import { PAGE_CHECKS_DEFAULT_CONFIG } from "../pageChecks/config";
 import type { IndexReportFiles } from "../pageChecks/IndexReportFiles";
 import { type IngestionJob, IngestionRun } from "../pageChecks/IngestionRun";
 import type { PageChecker, PageVerdict } from "../pageChecks/PageChecker";
+import { REFRESH_DEFAULT_CONFIG } from "../refresh/config";
 import type { ScraperService } from "../scraper";
 import {
   PageOutcome,
@@ -223,6 +224,67 @@ describe("PipelineWorker with page checks", () => {
       expect.soft(finish, label).toHaveBeenCalledExactlyOnceWith(status);
       finish.mockRestore();
     }
+  });
+
+  it("gives the run the stored pages of a refresh queue by identity", async () => {
+    const begin = vi.fn((job: IngestionJob) =>
+      fakeIngestion(() => keep).ingestion.begin(job),
+    );
+    const job = jobOf();
+    job.scraperOptions = {
+      ...job.scraperOptions,
+      isRefresh: true,
+      initialQueue: [
+        {
+          url: "https://docs.example.com/guide.md",
+          identityUrl: "https://docs.example.com/guide",
+          depth: 1,
+          storedAt: "2026-11-10 00:00:00",
+        },
+        { url: "https://docs.example.com/", depth: 0, storedAt: null },
+      ],
+    };
+
+    await new PipelineWorker(fakeStore().store, fakeScraper([]).scraper, {
+      begin,
+    }).executeJob(job, {});
+
+    expect(begin.mock.calls[0][0].storedPages).toEqual([
+      { url: "https://docs.example.com/guide", storedAt: "2026-11-10 00:00:00" },
+      { url: "https://docs.example.com/", storedAt: null },
+    ]);
+  });
+
+  it("does not store a page the run reports unchanged", async () => {
+    const event = storedEvent("https://docs.example.com/guide", ["How to install"], 1);
+    const checker = {
+      configured: false,
+      checkPage: vi.fn(),
+      checkChunks: vi.fn(),
+    } as unknown as PageChecker;
+    const reports = {
+      read: () => null,
+      writeIndex: vi.fn(),
+      writeRefresh: vi.fn(),
+    } as unknown as IndexReportFiles;
+    const ingestion = {
+      begin: (job: IngestionJob) =>
+        new IngestionRun(job, checker, reports, PAGE_CHECKS_DEFAULT_CONFIG, undefined, {
+          settings: REFRESH_DEFAULT_CONFIG,
+          storedPage: async () => ({
+            title: "Page",
+            chunks: [{ content: "How to install", path: [], level: 0, types: ["text"] }],
+          }),
+        }),
+    };
+    const { store, addScrapeResult } = fakeStore();
+
+    await new PipelineWorker(store, fakeScraper([event]).scraper, ingestion).executeJob(
+      jobOf(),
+      {},
+    );
+
+    expect(addScrapeResult).not.toHaveBeenCalled();
   });
 
   it("stores every page as before without an ingestion", async () => {

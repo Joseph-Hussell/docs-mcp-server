@@ -202,6 +202,57 @@ describe("rankingHeader", () => {
     ).toBe("MODE: ranked\nANSWER_IN_SOURCES: yes (0.90)\n");
   });
 
+  describe("the CHECKED line", () => {
+    const now = new Date("2026-11-19T12:00:00Z");
+    const ranked = {
+      mode: "ranked" as const,
+      verdict: "yes" as const,
+      answerProbability: 0.9,
+    };
+
+    it("comes after the LIBRARY and ALSO_SEARCHED lines and before the verdict", () => {
+      expect(
+        rankingHeader(ranked, {
+          library: { name: "supabase", probability: 0.97 },
+          alsoSearched: ["supabase-js"],
+          checkedAt: new Date("2026-11-12T03:00:00Z"),
+          now,
+        }),
+      ).toBe(
+        "MODE: ranked\n" +
+          "LIBRARY: supabase (chosen from the question, 0.97)\n" +
+          "ALSO_SEARCHED: supabase-js\n" +
+          "CHECKED: 2026-11-12 (7 days ago)\n" +
+          "ANSWER_IN_SOURCES: yes (0.90)\n",
+      );
+    });
+
+    it("says today, 1 day ago and 7 days ago", () => {
+      const cases: Array<[string, string]> = [
+        ["2026-11-19T01:00:00Z", "CHECKED: 2026-11-19 (today)"],
+        ["2026-11-18T01:00:00Z", "CHECKED: 2026-11-18 (1 day ago)"],
+        ["2026-11-12T01:00:00Z", "CHECKED: 2026-11-12 (7 days ago)"],
+      ];
+      for (const [checkedAt, line] of cases) {
+        expect
+          .soft(rankingHeader(ranked, { checkedAt: new Date(checkedAt), now }))
+          .toBe(`MODE: ranked\n${line}\nANSWER_IN_SOURCES: yes (0.90)\n`);
+      }
+    });
+
+    it("is left out without a date", () => {
+      expect(rankingHeader(ranked, { now })).toBe(
+        "MODE: ranked\nANSWER_IN_SOURCES: yes (0.90)\n",
+      );
+    });
+
+    it("prints no header on its own", () => {
+      expect(
+        rankingHeader(undefined, { checkedAt: new Date("2026-11-12T03:00:00Z"), now }),
+      ).toBe("");
+    });
+  });
+
   it("puts the decision stage's note before the answer note", () => {
     expect(
       rankingHeader(

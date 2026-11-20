@@ -7,6 +7,7 @@ import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { noteSitemapSeeds } from "../../pageChecks/sitemapSeeds";
+import { noteSitemapXml, sitemapDateSkipsFetch } from "../../refresh/sitemapDates";
 import type { ProgressCallback } from "../../types";
 import type { AppConfig } from "../../utils/config";
 import { logger } from "../../utils/logger";
@@ -536,6 +537,24 @@ export class WebScraperStrategy extends BaseScraperStrategy {
         }
       }
 
+      // Fork: on a refresh, a stored page the sitemap dates before its stored
+      // copy is not fetched; it is reported as unchanged, like a 304, and the
+      // seeds it would have produced are still queued.
+      if (
+        !this.isRequestedRoot(item, options) &&
+        sitemapDateSkipsFetch(options.library, options.version, item)
+      ) {
+        return {
+          url,
+          links: [],
+          queueItems: [
+            ...this.consumePendingLlmsTxtQueueItems(item, options),
+            ...this.createSitemapQueueItems(item, options),
+          ],
+          status: FetchStatus.NOT_MODIFIED,
+        };
+      }
+
       // Use AutoDetectFetcher which handles fallbacks automatically
       const fetched = await this.fetchItemContent(item, options, signal);
       const fetchedSource = options.preserveHashes
@@ -727,7 +746,17 @@ export class WebScraperStrategy extends BaseScraperStrategy {
         options,
         signal,
       );
-      return this.fetcher.fetch(url, probeOptions);
+      // Fork: the sitemap's page dates, for the sitemap-date check of a refresh.
+      return this.fetcher.fetch(url, probeOptions).then((rawContent) => {
+        if (rawContent.status === FetchStatus.SUCCESS) {
+          noteSitemapXml(
+            options.library,
+            options.version,
+            convertToString(rawContent.content, rawContent.charset),
+          );
+        }
+        return rawContent;
+      });
     });
 
     await super.scrape(options, progressCallback, signal);

@@ -105,13 +105,17 @@ const result = (index?: RunReport, refreshRun?: RunReport) => ({
   file: { ...(index ? { index } : {}), ...(refreshRun ? { refresh: refreshRun } : {}) },
 });
 
+/** A week after the refresh, for the age of the last check. */
+const now = new Date("2026-11-27T04:00:00Z");
+
 describe("formatIndexReport", () => {
   it("states every part of a report", () => {
-    expect(formatIndexReport(result(fullIndex, refresh))).toBe(
+    expect(formatIndexReport(result(fullIndex, refresh), now)).toBe(
       [
         "Index report: supabase (unversioned)",
         "Source: https://supabase.com/docs/guides/",
         "Indexed: 2026-11-19 20:14 UTC, completed in 6 min 12 s",
+        "Last checked: 2026-11-20 (7 days ago)",
         "",
         "Pages: 687 indexed, 6 skipped by the page check, 2 empty, 3 failed, 1 unsupported",
         "Page limit: 54 discovered URLs were not fetched",
@@ -137,11 +141,12 @@ describe("formatIndexReport", () => {
   });
 
   it("leaves out the lines that do not apply", () => {
-    expect(formatIndexReport(result(plainIndex))).toBe(
+    expect(formatIndexReport(result(plainIndex), now)).toBe(
       [
         "Index report: supabase (unversioned)",
         "Source: https://supabase.com/docs/guides/",
         "Indexed: 2026-11-19 20:14 UTC, completed in 45 s",
+        "Last checked: 2026-11-19 (7 days ago)",
         "",
         "Pages: 10 indexed, 0 skipped by the page check, 0 empty, 0 failed, 0 unsupported",
         "Page check: 693 pages checked, 0 not checked",
@@ -265,18 +270,160 @@ describe("formatIndexReport", () => {
   });
 
   it("names a version and states a refresh without an index run", () => {
-    const text = formatIndexReport({
-      library: "react",
-      version: "18.0.0",
-      file: { refresh: { ...refresh, library: "react", version: "18.0.0" } },
-    });
+    const text = formatIndexReport(
+      {
+        library: "react",
+        version: "18.0.0",
+        file: { refresh: { ...refresh, library: "react", version: "18.0.0" } },
+      },
+      now,
+    );
 
-    expect(text.split("\n").slice(0, 4)).toEqual([
+    expect(text.split("\n").slice(0, 5)).toEqual([
       "Index report: react@18.0.0",
       "Source: https://supabase.com/docs/guides/",
+      "Last checked: 2026-11-20 (7 days ago)",
       "",
       "Last refresh: 2026-11-20 03:00 UTC, completed in 1 min 2 s",
     ]);
+  });
+
+  describe("why pages were unchanged and the sitemap dates", () => {
+    /** A refresh of 38 pages with the reasons and sitemap dates given. */
+    const datedRefresh = (
+      unchangedBy: NonNullable<RunReport["pages"]["unchangedBy"]>,
+      sitemapDates?: RunReport["sitemapDates"],
+      extra: Partial<RunReport> = {},
+    ): RunReport => ({
+      ...refresh,
+      pages: {
+        ...refresh.pages,
+        stored: 1,
+        unchanged:
+          unchangedBy.siteAnswer + unchangedBy.sameContent + unchangedBy.sitemapDate,
+        unchangedBy,
+      },
+      sitemapDates,
+      ...extra,
+    });
+    const refreshLines = (report: RunReport) =>
+      formatIndexReport(result(undefined, report), now).split("\n").slice(4);
+
+    it("states the reasons with a count above zero and a used sitemap", () => {
+      expect(
+        refreshLines(
+          datedRefresh(
+            { siteAnswer: 0, sameContent: 7, sitemapDate: 30 },
+            { used: true, stored: 38, dated: 35, skipped: 30, contradicted: 0 },
+          ),
+        ),
+      ).toEqual([
+        "Last refresh: 2026-11-20 03:00 UTC, completed in 1 min 2 s",
+        "Pages: 1 updated, 37 unchanged (7 same content, 30 not fetched), 0 removed, 0 skipped by the page check, 0 failed",
+        "Sitemap dates: used; 35 of 38 stored pages are dated, 30 not fetched",
+      ]);
+    });
+
+    it("states the site's answer first", () => {
+      expect(
+        refreshLines(datedRefresh({ siteAnswer: 2, sameContent: 1, sitemapDate: 3 }))[1],
+      ).toContain("6 unchanged (2 not modified, 1 same content, 3 not fetched),");
+    });
+
+    it("leaves the parenthesis out without unchanged pages or reasons", () => {
+      expect(
+        refreshLines(datedRefresh({ siteAnswer: 0, sameContent: 0, sitemapDate: 0 }))[1],
+      ).toContain("1 updated, 0 unchanged, 0 removed");
+      expect(refreshLines(refresh)[1]).toContain("684 unchanged, 0 removed");
+    });
+
+    it("says why sitemap dates were not used", () => {
+      const reasons: Array<[RunReport["sitemapDates"], RunReport["freshness"], string]> =
+        [
+          [
+            {
+              used: false,
+              notUsed: "fullCheck",
+              stored: 38,
+              dated: 35,
+              skipped: 0,
+              contradicted: 0,
+            },
+            undefined,
+            "Sitemap dates: not used (full check); 35 of 38 stored pages are dated",
+          ],
+          [
+            {
+              used: false,
+              notUsed: "setting",
+              stored: 38,
+              dated: 35,
+              skipped: 0,
+              contradicted: 0,
+            },
+            undefined,
+            "Sitemap dates: not used (turned off); 35 of 38 stored pages are dated",
+          ],
+          [
+            {
+              used: false,
+              notUsed: "untrusted",
+              stored: 38,
+              dated: 35,
+              skipped: 0,
+              contradicted: 0,
+            },
+            {
+              checkedAt: "2026-11-20T03:01:02.000Z",
+              sitemapDatesTrusted: false,
+              contradicted: 3,
+            },
+            "Sitemap dates: not used (3 pages changed without a newer date at an earlier refresh); 35 of 38 stored pages are dated",
+          ],
+        ];
+      for (const [sitemapDates, freshness, line] of reasons) {
+        const report = datedRefresh(
+          { siteAnswer: 0, sameContent: 37, sitemapDate: 0 },
+          sitemapDates,
+          { freshness },
+        );
+        expect.soft(refreshLines(report)[2], line).toBe(line);
+      }
+    });
+
+    it("says that dates will not be used again after a run that counted contradictions", () => {
+      const report = datedRefresh(
+        { siteAnswer: 0, sameContent: 34, sitemapDate: 0 },
+        {
+          used: false,
+          notUsed: "fullCheck",
+          stored: 38,
+          dated: 35,
+          skipped: 0,
+          contradicted: 3,
+        },
+        { pages: { ...refresh.pages, stored: 4, unchanged: 34 } },
+      );
+
+      expect(refreshLines(report)[2]).toBe(
+        "Sitemap dates: not used (full check); 35 of 38 stored pages are dated, 3 pages changed without a newer date: dates will not be used again",
+      );
+    });
+
+    it("prints no sitemap line for an index run", () => {
+      const text = formatIndexReport(
+        result({
+          ...plainIndex,
+          pages: {
+            ...plainIndex.pages,
+            unchangedBy: { siteAnswer: 0, sameContent: 0, sitemapDate: 0 },
+          },
+        }),
+        now,
+      );
+
+      expect(text).not.toContain("Sitemap dates");
+    });
   });
 
   it("says that no report exists and when one is written", () => {

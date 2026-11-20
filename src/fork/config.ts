@@ -19,6 +19,7 @@ import {
   QUERY_EMBEDDING_DEFAULT_CONFIG,
   queryEmbeddingConfigSchema,
 } from "../queryEmbedding/config";
+import { REFRESH_DEFAULT_CONFIG, refreshConfigSchema } from "../refresh/config";
 
 /** The defaults of every fork section, keyed by section. */
 export const FORK_DEFAULT_CONFIG = {
@@ -28,6 +29,7 @@ export const FORK_DEFAULT_CONFIG = {
   libraries: LIBRARIES_DEFAULT_CONFIG,
   pageChecks: PAGE_CHECKS_DEFAULT_CONFIG,
   queryEmbedding: QUERY_EMBEDDING_DEFAULT_CONFIG,
+  refresh: REFRESH_DEFAULT_CONFIG,
 };
 
 /** The schema of every fork section, keyed by section, for `z.object()`. */
@@ -38,4 +40,5 @@ export const forkConfigShape = {
   libraries: librariesConfigSchema,
   pageChecks: pageChecksConfigSchema,
   queryEmbedding: queryEmbeddingConfigSchema,
+  refresh: refreshConfigSchema,
 };

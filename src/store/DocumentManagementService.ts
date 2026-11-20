@@ -618,9 +618,27 @@ export class DocumentManagementService {
       etag: string | null;
       depth: number | null;
       content_url: string | null;
+      /** Fork: when the page was last written, for the sitemap-date check of a refresh. */
+      updated_at: string;
     }>
   > {
     return this.store.getPagesByVersionId(versionId);
+  }
+
+  /**
+   * Fork: reads the chunks stored for a page URL in a library version, in order,
+   * so a run can compare a fetched page with its stored copy.
+   * @param library Library name.
+   * @param version Version label; `""` for the unversioned one.
+   * @param url The page's URL.
+   * @returns The chunks with their page's fields; none when the page is not stored.
+   */
+  async findChunksByUrl(
+    library: string,
+    version: string,
+    url: string,
+  ): Promise<DbPageChunk[]> {
+    return this.store.findChunksByUrl(library, version, url);
   }
 
   /**

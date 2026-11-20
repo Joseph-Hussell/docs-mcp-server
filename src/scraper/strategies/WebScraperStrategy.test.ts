@@ -1,9 +1,14 @@
 import { readdirSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type MockSite, mockSite } from "../../../test/mock-site";
 import { takeSitemapSeeds } from "../../pageChecks/sitemapSeeds";
+import {
+  noteSitemapXml,
+  openSitemapDates,
+  takeSitemapDates,
+} from "../../refresh/sitemapDates";
 import { type AppConfig, loadConfig } from "../../utils/config";
 import { logger } from "../../utils/logger";
 import { PipelineFactory } from "../pipelines/PipelineFactory";
@@ -18,6 +23,12 @@ import { WebScraperStrategy, type WebScraperStrategyOptions } from "./WebScraper
 
 // Building realistic request headers loads a large browser-fingerprint model on
 // every fetcher construction, which only costs time here.
+// The sitemap-date hooks run as they do in production; the note is watched.
+vi.mock("../../refresh/sitemapDates", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../refresh/sitemapDates")>();
+  return { ...actual, noteSitemapXml: vi.fn(actual.noteSitemapXml) };
+});
+
 vi.mock("../fetcher/FingerprintGenerator", () => ({
   FingerprintGenerator: class {
     generateHeaders(): Record<string, string> {
@@ -900,6 +911,152 @@ describe("WebScraperStrategy", () => {
         listed: 2,
         admitted: [`${ROOT}docs/orphan`],
       });
+    });
+  });
+
+  describe("sitemap dates on a refresh", () => {
+    const sitemapStrategy = () =>
+      new WebScraperStrategy({
+        ...config,
+        scraper: { ...config.scraper, useSitemap: true },
+      });
+    const urlset = (entries: Array<{ loc: string; lastmod?: string }>) =>
+      `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${entries
+        .map(
+          ({ loc, lastmod }) =>
+            `<url><loc>${loc}</loc>${lastmod ? `<lastmod>${lastmod}</lastmod>` : ""}</url>`,
+        )
+        .join("")}</urlset>`;
+    const XML = { type: "application/xml" };
+    const STORED_AT = "2026-11-10 00:00:00";
+
+    /** Serves /docs/ with no llms.txt and a sitemap dating /docs/old 2026-11-01. */
+    function serveDatedSite(extra: Array<{ loc: string; lastmod?: string }> = []) {
+      site
+        .page("/docs/", html("Docs"))
+        .notFound("/docs/llms.txt")
+        .notFound("/llms.txt")
+        .page(
+          "/docs/sitemap.xml",
+          urlset([{ loc: `${ROOT}docs/old`, lastmod: "2026-11-01" }, ...extra]),
+          XML,
+        )
+        .page("/docs/old", html("Old"));
+    }
+
+    /** Opens the dates of library "dated" for a refresh with the stored pages given. */
+    function openDates(storedUrls: string[], skip = true) {
+      openSitemapDates("dated", "", {
+        skip,
+        marginMs: 24 * 60 * 60 * 1000,
+        storedPages: storedUrls.map((url) => ({ url, storedAt: STORED_AT })),
+      });
+    }
+
+    afterEach(() => {
+      takeSitemapDates("dated", "");
+    });
+
+    it("hands the text of the sitemap and of a child sitemap to noteSitemapXml", async () => {
+      const child = urlset([{ loc: `${ROOT}docs/old`, lastmod: "2026-11-01" }]);
+      const index = `<?xml version="1.0" encoding="UTF-8"?><sitemapindex><sitemap><loc>${ROOT}docs/child.xml</loc></sitemap></sitemapindex>`;
+      site
+        .page("/docs/", html("Docs"))
+        .notFound("/docs/llms.txt")
+        .notFound("/llms.txt")
+        .page("/docs/sitemap.xml", index, XML)
+        .page("/docs/child.xml", child, XML)
+        .page("/docs/old", html("Old"));
+      vi.mocked(noteSitemapXml).mockClear();
+
+      await crawl(
+        { url: `${ROOT}docs/`, library: "dated", version: "" },
+        sitemapStrategy(),
+      );
+
+      expect(vi.mocked(noteSitemapXml).mock.calls).toEqual([
+        ["dated", "", index],
+        ["dated", "", child],
+      ]);
+    });
+
+    it("does not fetch a stored page the sitemap dates before its stored copy and reports it unchanged", async () => {
+      serveDatedSite();
+      openDates([`${ROOT}docs/old`]);
+
+      const events = await crawl(
+        {
+          url: `${ROOT}docs/`,
+          library: "dated",
+          version: "",
+          isRefresh: true,
+          initialQueue: [
+            { url: `${ROOT}docs/`, depth: 0, pageId: 1 },
+            { url: `${ROOT}docs/old`, depth: 1, pageId: 2, storedAt: STORED_AT },
+          ],
+        },
+        sitemapStrategy(),
+      );
+
+      expect(site.wasRequested("/docs/old")).toBe(false);
+      expect(eventFor(events, `${ROOT}docs/old`)?.outcome).toBe(PageOutcome.Unchanged);
+    });
+
+    it("always fetches the requested root", async () => {
+      site
+        .page("/docs/", html("Docs"))
+        .notFound("/docs/llms.txt")
+        .notFound("/llms.txt")
+        .page(
+          "/docs/sitemap.xml",
+          urlset([{ loc: `${ROOT}docs/`, lastmod: "2026-11-01" }]),
+          XML,
+        );
+      openDates([`${ROOT}docs/`]);
+
+      await crawl(
+        {
+          url: `${ROOT}docs/`,
+          library: "dated",
+          version: "",
+          isRefresh: true,
+          initialQueue: [{ url: `${ROOT}docs/`, depth: 0, pageId: 1 }],
+        },
+        sitemapStrategy(),
+      );
+
+      expect(site.wasRequested("/docs/")).toBe(true);
+    });
+
+    it("still queues the sitemap's URLs when the first item is skipped", async () => {
+      serveDatedSite([{ loc: `${ROOT}docs/new` }]);
+      site.page("/docs/new", html("New"));
+      openDates([`${ROOT}docs/old`]);
+
+      await crawl(
+        {
+          url: `${ROOT}docs/`,
+          library: "dated",
+          version: "",
+          isRefresh: true,
+          initialQueue: [{ url: `${ROOT}docs/old`, depth: 0, pageId: 2 }],
+        },
+        sitemapStrategy(),
+      );
+
+      expect(site.wasRequested("/docs/old")).toBe(false);
+      expect(site.wasRequested("/docs/new")).toBe(true);
+    });
+
+    it("skips nothing in an index run", async () => {
+      serveDatedSite();
+
+      await crawl(
+        { url: `${ROOT}docs/`, library: "dated", version: "" },
+        sitemapStrategy(),
+      );
+
+      expect(site.wasRequested("/docs/old")).toBe(true);
     });
   });
 

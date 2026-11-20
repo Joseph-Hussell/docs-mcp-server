@@ -25,6 +25,8 @@ export type QueueItem = {
    * is gone.
    */
   identityUrl?: string;
+  /** Fork: when the stored copy of a refreshed page was written (`pages.updated_at`), for the sitemap-date check. */
+  storedAt?: string | null;
   /** Internal-only allowlist roots for application-managed temporary files. */
   internalAllowedFileRoots?: string[];
 };

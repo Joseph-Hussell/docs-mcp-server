@@ -63,6 +63,11 @@ export class PipelineWorker {
       version,
       sourceUrl: job.sourceUrl ?? scraperOptions.url,
       isRefresh: scraperOptions.isRefresh === true,
+      // Fork: the stored pages of a refresh queue, by identity, for the sitemap-date check.
+      storedPages: scraperOptions.initialQueue?.map((item) => ({
+        url: item.identityUrl ?? item.url,
+        storedAt: item.storedAt,
+      })),
     });
 
     try {

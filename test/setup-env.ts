@@ -24,6 +24,10 @@ afterAll(() => {
   rmSync(fallbackReportDir, { recursive: true, force: true })
 })
 
+// Fork: no test server refreshes libraries on a schedule; tests that need the
+// scheduler set the interval themselves.
+process.env.DOCS_MCP_REFRESH_INTERVAL_HOURS = '0'
+
 // Globally auto-mock the logger so all tests get vi.fn() spies for logger.*
 // methods (needed for `expect(logger.x).toHaveBeenCalled(...)` assertions).
 // Runtime output is already silenced separately by `silent: 'passed-only'`

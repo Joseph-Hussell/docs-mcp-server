@@ -2,6 +2,7 @@
  * The text of a `get_index_report` response. The text is contract: callers
  * read it, so it is written here and nowhere else.
  */
+import { checkedPhrase, freshnessOf } from "../refresh/freshness";
 import type { GetIndexReportResult } from "./GetIndexReportTool";
 import type { RunReport } from "./IndexReport";
 import { KIND_NAMES } from "./questions";
@@ -15,9 +16,13 @@ interface ReportList<T> {
 /**
  * Formats a found report, or says that there is none.
  * @param result What `get_index_report` found.
+ * @param now The current time, for the age of the last check; the system clock by default.
  * @returns The response text, without a trailing newline.
  */
-export function formatIndexReport(result: GetIndexReportResult): string {
+export function formatIndexReport(
+  result: GetIndexReportResult,
+  now: Date = new Date(),
+): string {
   const { library, version, file } = result;
   const run = file?.index ?? file?.refresh;
   if (file === null || run === undefined) {
@@ -28,8 +33,16 @@ export function formatIndexReport(result: GetIndexReportResult): string {
     `Index report: ${versionLabel(library, run.version)}`,
     `Source: ${run.sourceUrl}`,
   ];
+  const { checkedAt } = freshnessOf(file);
+  const checkedTime = checkedAt === undefined ? Number.NaN : Date.parse(checkedAt);
+  const lastChecked = Number.isNaN(checkedTime)
+    ? []
+    : [`Last checked: ${checkedPhrase(new Date(checkedTime), now)}`];
   if (file.index !== undefined) {
-    lines.push(...indexSection(file.index));
+    const [indexedLine, ...rest] = indexSection(file.index);
+    lines.push(indexedLine, ...lastChecked, ...rest);
+  } else {
+    lines.push(...lastChecked);
   }
   if (file.refresh !== undefined) {
     lines.push("", ...refreshSection(file.refresh));
@@ -83,9 +96,70 @@ function refreshSection(report: RunReport): string[] {
   const notFound = pages.absent - pages.removed;
   return [
     `Last refresh: ${timeLine(report)}`,
-    `Pages: ${count(pages.stored)} updated, ${count(pages.unchanged)} unchanged, ${count(pages.removed)} removed, ${count(pages.skippedByCheck)} skipped by the page check, ${count(pages.failed)} failed${notFound > 0 ? `, ${count(notFound)} not found` : ""}`,
+    `Pages: ${count(pages.stored)} updated, ${count(pages.unchanged)} unchanged${unchangedReasons(report)}, ${count(pages.removed)} removed, ${count(pages.skippedByCheck)} skipped by the page check, ${count(pages.failed)} failed${notFound > 0 ? `, ${count(notFound)} not found` : ""}`,
+    ...sitemapDatesLine(report),
     ...listSections(report),
   ];
+}
+
+/**
+ * ` (7 same content, 30 not fetched)`: the reasons with a count above zero, in
+ * the order not modified, same content, not fetched; empty when no page was
+ * unchanged or the report does not count reasons.
+ */
+function unchangedReasons(report: RunReport): string {
+  const { unchanged, unchangedBy } = report.pages;
+  if (unchanged === 0 || unchangedBy === undefined) {
+    return "";
+  }
+  const reasons = [
+    [unchangedBy.siteAnswer, "not modified"],
+    [unchangedBy.sameContent, "same content"],
+    [unchangedBy.sitemapDate, "not fetched"],
+  ] as const;
+  const parts = reasons
+    .filter(([value]) => value > 0)
+    .map(([value, reason]) => `${count(value)} ${reason}`);
+  return parts.length === 0 ? "" : ` (${parts.join(", ")})`;
+}
+
+/** The `Sitemap dates:` line of a refresh; nothing for a report without the part. */
+function sitemapDatesLine(report: RunReport): string[] {
+  const dates = report.sitemapDates;
+  if (dates === undefined) {
+    return [];
+  }
+  const coverage = `${count(dates.dated)} of ${plural(dates.stored, "stored page")} ${dates.stored === 1 ? "is" : "are"} dated`;
+  let line: string;
+  if (dates.used) {
+    line = `used; ${coverage}, ${count(dates.skipped)} not fetched`;
+  } else {
+    line = `not used (${notUsedReason(report)}); ${coverage}`;
+  }
+  if (dates.contradicted > 0) {
+    const changed = `${plural(dates.contradicted, "page")} changed without a newer date`;
+    line +=
+      report.status === "completed"
+        ? `, ${changed}: dates will not be used again`
+        : `, ${changed}`;
+  }
+  return [`Sitemap dates: ${line}`];
+}
+
+/** Why a refresh did not use sitemap dates, as the report says it. */
+function notUsedReason(report: RunReport): string {
+  switch (report.sitemapDates?.notUsed) {
+    case "setting":
+      return "turned off";
+    case "untrusted": {
+      const earlier = report.freshness?.contradicted;
+      return earlier === undefined
+        ? "pages changed without a newer date at an earlier refresh"
+        : `${plural(earlier, "page")} changed without a newer date at an earlier refresh`;
+    }
+    default:
+      return "full check";
+  }
 }
 
 /** The lists with entries, after a blank line; nothing when every list is empty. */

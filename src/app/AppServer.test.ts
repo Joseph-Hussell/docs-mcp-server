@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getFreePort } from "../../test/test-helpers";
 import { EventBusService } from "../events";
 import type { IPipeline } from "../pipeline/trpc/interfaces";
+import { RefreshScheduler, startRefreshScheduler } from "../refresh";
 import type { JobsBackend } from "../services/backend";
 import type { DocumentManagementService } from "../store/DocumentManagementService";
 import { type AppConfig, loadConfig } from "../utils/config";
@@ -21,10 +22,16 @@ vi.mock("../auth/JwtAccessTokenVerifier", () => ({
   JwtAccessTokenVerifier: { create: createVerifier },
 }));
 
-/** The backend a server receives: local, with an empty store and pipeline. */
-function backend(): JobsBackend {
+// The real scheduler starts, so the test can see what the server started.
+vi.mock("../refresh", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../refresh")>();
+  return { ...actual, startRefreshScheduler: vi.fn(actual.startRefreshScheduler) };
+});
+
+/** The backend a server receives: local unless `workerUrl` is given, with an empty store and pipeline. */
+function backend(workerUrl?: string): JobsBackend {
   return {
-    workerUrl: undefined,
+    workerUrl,
     docService: {
       getActiveEmbeddingConfig: () => null,
     } as unknown as DocumentManagementService,
@@ -379,5 +386,69 @@ describe("AppServer", () => {
     await server.stop();
 
     await expect(fetch(url)).rejects.toThrow();
+  });
+
+  describe("scheduled refresh", () => {
+    /** Starts a server and returns the scheduler it started, or null. */
+    async function schedulerOf(
+      configure: (config: AppConfig) => void,
+      workerUrl?: string,
+    ): Promise<{ scheduler: RefreshScheduler | null; server: AppServer }> {
+      vi.mocked(startRefreshScheduler).mockClear();
+      const server = new AppServer(
+        backend(workerUrl),
+        services({ enableApiServer: true }),
+        appConfig(configure),
+      );
+      await server.start();
+      running.push(server);
+      const scheduler = vi.mocked(startRefreshScheduler).mock.results[0]?.value ?? null;
+      return { scheduler, server };
+    }
+    const withInterval = (config: AppConfig) => {
+      config.refresh.intervalHours = 168;
+    };
+
+    it("starts when the server runs jobs and is not read-only", async () => {
+      const { scheduler } = await schedulerOf(withInterval);
+
+      expect(scheduler).toBeInstanceOf(RefreshScheduler);
+    });
+
+    it("does not start with a worker URL, in read-only mode or with interval 0", async () => {
+      const cases: Array<[string, (config: AppConfig) => void, string | undefined]> = [
+        ["worker URL", withInterval, "http://worker:8080"],
+        [
+          "read-only",
+          (config) => {
+            withInterval(config);
+            config.app.readOnly = true;
+          },
+          undefined,
+        ],
+        [
+          "interval 0",
+          (config) => {
+            config.refresh.intervalHours = 0;
+          },
+          undefined,
+        ],
+      ];
+      for (const [label, configure, workerUrl] of cases) {
+        const { scheduler } = await schedulerOf(configure, workerUrl);
+        expect.soft(scheduler, label).toBeNull();
+      }
+    });
+
+    it("is stopped by stop", async () => {
+      const stop = vi.spyOn(RefreshScheduler.prototype, "stop");
+      const { server } = await schedulerOf(withInterval);
+
+      await server.stop();
+      running.splice(running.indexOf(server), 1);
+
+      expect(stop).toHaveBeenCalledOnce();
+      stop.mockRestore();
+    });
   });
 });

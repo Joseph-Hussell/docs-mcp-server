@@ -22,6 +22,7 @@ import {
   protectedResourceMetadataUrl,
 } from "../auth/protectedResourceMetadata";
 import { createRegistryDeps, getConnectionRegistry } from "../connections";
+import { type RefreshScheduler, startRefreshScheduler } from "../refresh";
 import type { JobsBackend } from "../services/backend";
 import {
   MCP_ENDPOINT_PATH,
@@ -84,6 +85,8 @@ export class AppServer {
   private readonly location: PublicLocation;
   /** Public URL of the MCP endpoint: the resource identifier and default token audience. */
   private readonly mcpEndpointUrl: string;
+  /** Fork: refreshes library versions on a schedule; set while a local, writable server runs. */
+  private refreshScheduler: RefreshScheduler | null = null;
 
   /**
    * @param backend The services to serve. Whoever opened them closes them;
@@ -234,6 +237,12 @@ export class AppServer {
         port: this.serverConfig.port,
         host: this.appConfig.server.host,
       });
+      // Fork: a server that runs its jobs and may write refreshes libraries on a schedule.
+      this.refreshScheduler = startRefreshScheduler(this.appConfig, {
+        pipeline: this.backend.pipeline,
+        docService: this.backend.docService,
+        enabled: this.runsJobs && !this.appConfig.app.readOnly,
+      });
 
       // Setup WebSocket server for tRPC subscriptions if API server is enabled
       if (this.serverConfig.enableApiServer) {
@@ -253,6 +262,9 @@ export class AppServer {
    * Stop the application server and cleanup all services.
    */
   async stop(): Promise<void> {
+    // Fork: no scheduled refresh starts while the server shuts down.
+    this.refreshScheduler?.stop();
+    this.refreshScheduler = null;
     try {
       // Close WebSocket server if it exists
       if (this.wss) {

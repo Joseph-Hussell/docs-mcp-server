@@ -512,6 +512,20 @@ Settings for the checks a decision model makes of each page and chunk while a li
 | `listLimit` | `200` | Entries of each list in a report, from 10 to 5000. The full count is stated beside each list. |
 | `reportDir` | `""` | Directory of the report files. Empty puts `index-reports` in the directory of the saved model connections file. |
 
+### Refresh (`refresh`)
+
+Settings for the scheduled refresh of indexed library versions and for the sitemap dates a refresh uses to skip fetches. [Refresh](../guides/refresh.md) explains what a refresh compares, when a page is not fetched and how the schedule picks a version. The variables are named `DOCS_MCP_REFRESH_*`, such as `DOCS_MCP_REFRESH_INTERVAL_HOURS`. Hours, minutes and days may be decimals.
+
+| Option | Default | Description |
+|:-------|:--------|:------------|
+| `intervalHours` | `168` | A library version is refreshed on the schedule when its last completed index or refresh run is older than this many hours, from 0 to 8760. `0` turns the scheduled refresh off. |
+| `tickMinutes` | `15` | How often the scheduler looks for a due version (minutes), from 1 to 1440. |
+| `startupDelayMinutes` | `5` | Wait after the server starts before the scheduler first looks (minutes), from 0 to 1440. |
+| `retryHours` | `24` | Wait after an attempt that did not complete before the same version is tried again (hours), from 0 to 8760. |
+| `useSitemapDates` | `true` | Whether a refresh may skip fetching a stored page whose sitemap date lies before its stored copy. `false`, `0`, `no`, `off` and blank are false. |
+| `sitemapDateMarginHours` | `24` | A page is skipped only when its sitemap date lies at least this many hours before its stored copy, from 0 to 720. |
+| `fullCheckDays` | `30` | A refresh ignores sitemap dates and fetches every stored page when the last such full check is older than this many days, from 1 to 365. |
+
 ### Model Connections (`connections`)
 
 | Option | Default | Description |

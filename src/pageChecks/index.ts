@@ -6,12 +6,16 @@ import { getConnectionRegistry } from "../connections";
 import type { DecisionConfig } from "../decision/config";
 import { SystemOneClient } from "../decision/SystemOneClient";
 import type { DecisionClient } from "../decision/types";
+import type { RefreshConfig } from "../refresh/config";
+import type { StoredPage } from "../refresh/samePage";
+import { takeSitemapDates } from "../refresh/sitemapDates";
 import type { IDocumentManagement } from "../store/trpc/interfaces";
+import type { DbPageChunk } from "../store/types";
 import { logger } from "../utils/logger";
 import type { PageChecksConfig } from "./config";
 import { GetIndexReportTool } from "./GetIndexReportTool";
 import { IndexReportFiles, resolveReportDir } from "./IndexReportFiles";
-import { type IngestionJob, IngestionRun } from "./IngestionRun";
+import { type IngestionJob, IngestionRun, type RunUpkeep } from "./IngestionRun";
 import { PageChecker } from "./PageChecker";
 import { takeSitemapSeeds } from "./sitemapSeeds";
 
@@ -21,20 +25,61 @@ export { PAGE_CHECKS_DEFAULT_CONFIG, pageChecksConfigSchema } from "./config";
 export { formatIndexReport } from "./formatIndexReport";
 export type { GetIndexReportOptions, GetIndexReportResult } from "./GetIndexReportTool";
 export { GetIndexReportTool } from "./GetIndexReportTool";
-export type { IndexReportFile, PageRecord, RunReport } from "./IndexReport";
+export type {
+  FreshnessState,
+  IndexReportFile,
+  PageRecord,
+  RunReport,
+  SitemapDatesReport,
+} from "./IndexReport";
 export { buildRunReport } from "./IndexReport";
 export type { VersionReport } from "./IndexReportFiles";
 export { IndexReportFiles, resolveReportDir } from "./IndexReportFiles";
-export type { IngestionJob } from "./IngestionRun";
+export type { IngestionJob, RunUpkeep } from "./IngestionRun";
 export { IngestionRun } from "./IngestionRun";
 export type { PageCheckOutcomeListener, PageKind, PageVerdict } from "./PageChecker";
 export { PageChecker } from "./PageChecker";
 export { noteSitemapSeeds, takeSitemapSeeds } from "./sitemapSeeds";
 
-/** A configuration holding the `pageChecks` and `decision` sections, such as `AppConfig`. */
+/** A configuration holding the `pageChecks`, `decision` and `refresh` sections, such as `AppConfig`. */
 export interface IngestionConfigSource {
   pageChecks: PageChecksConfig;
   decision: Pick<DecisionConfig, "baseUrl" | "apiKey">;
+  refresh: RefreshConfig;
+}
+
+/** Reads the stored chunks of a page, such as `DocumentManagementService`. */
+export interface StoredChunkReader {
+  /**
+   * Reads the chunks stored for a page URL in a library version, in order.
+   * @param library The library.
+   * @param version The version; `""` for the unversioned one.
+   * @param url The page's URL.
+   * @returns The chunks, none when the page is not stored.
+   */
+  findChunksByUrl(library: string, version: string, url: string): Promise<DbPageChunk[]>;
+}
+
+/**
+ * The stored copy of a page as the comparison reads it, from its chunk rows:
+ * the title of the first row and each row's section path, level and types.
+ * @param rows The page's chunk rows, in order.
+ * @returns The stored page, or `null` when there are no rows.
+ */
+export function storedPageOf(rows: DbPageChunk[]): StoredPage | null {
+  const first = rows[0];
+  if (first === undefined) {
+    return null;
+  }
+  return {
+    title: first.title ?? null,
+    chunks: rows.map((row) => ({
+      content: row.content,
+      path: row.metadata.path ?? [],
+      level: row.metadata.level,
+      types: row.metadata.types ?? [],
+    })),
+  };
 }
 
 /** Starts the run of each indexing job. */
@@ -53,13 +98,18 @@ export interface Ingestion {
  * connection changed on the Models page takes effect), otherwise one built
  * from `decision`, otherwise none, and then pages are stored unchecked.
  * Outcomes are reported to the registry's decision connection.
- * @param config The configuration holding the `pageChecks` and `decision` sections.
+ * Each run compares fetched pages with their stored copies (read from
+ * `store`), skips fetches by sitemap date on a refresh and keeps the state of
+ * the version's checks in its report.
+ * @param config The configuration holding the `pageChecks`, `decision` and `refresh` sections.
  * @param env The environment, for the default location of the report files.
+ * @param store Reads a page's stored chunks; without it no page has a stored copy.
  * @returns The factory of runs.
  */
 export function createIngestion(
   config: IngestionConfigSource,
   env: NodeJS.ProcessEnv = process.env,
+  store?: StoredChunkReader,
 ): Ingestion {
   const settings = config.pageChecks;
   const baseUrl = config.decision.baseUrl.trim();
@@ -84,11 +134,19 @@ export function createIngestion(
   });
   const reports = new IndexReportFiles(resolveReportDir(config, env));
   logger.debug(`Index reports are written to ${reports.dir}`);
+  const upkeep: RunUpkeep = {
+    settings: config.refresh,
+    storedPage: async (library, version, url) =>
+      store === undefined
+        ? null
+        : storedPageOf(await store.findChunksByUrl(library, version, url)),
+  };
   return {
     begin(job: IngestionJob): IngestionRun {
       // A record a cancelled crawl of the same version left behind is not this run's.
       takeSitemapSeeds(job.library, job.version);
-      return new IngestionRun(job, checker, reports, settings);
+      takeSitemapDates(job.library, job.version);
+      return new IngestionRun(job, checker, reports, settings, undefined, upkeep);
     },
   };
 }

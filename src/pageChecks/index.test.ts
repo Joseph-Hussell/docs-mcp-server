@@ -7,9 +7,11 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type ConnectionRegistry, getConnectionRegistry } from "../connections";
 import type { DecisionClient } from "../decision/types";
+import { REFRESH_DEFAULT_CONFIG } from "../refresh/config";
 import { PageOutcome, type ScraperProgressEvent } from "../scraper/types";
+import type { DbPageChunk } from "../store/types";
 import { PAGE_CHECKS_DEFAULT_CONFIG } from "./config";
-import { createIngestion } from "./index";
+import { createIngestion, storedPageOf } from "./index";
 
 vi.mock("../connections", () => ({ getConnectionRegistry: vi.fn() }));
 
@@ -75,6 +77,7 @@ function configWith(baseUrl: string) {
   return {
     pageChecks: { ...PAGE_CHECKS_DEFAULT_CONFIG, reportDir },
     decision: { baseUrl, apiKey: "" },
+    refresh: REFRESH_DEFAULT_CONFIG,
   };
 }
 
@@ -140,5 +143,63 @@ describe("createIngestion", () => {
     expect(fs.existsSync(path.join(reportDir, "example", "_unversioned.json"))).toBe(
       true,
     );
+  });
+});
+
+/** A chunk row of the stored page `url`. */
+function row(
+  content: string,
+  metadata: DbPageChunk["metadata"],
+  title: string | null = "Not found",
+): DbPageChunk {
+  return {
+    id: content,
+    page_id: 1,
+    content,
+    metadata,
+    sort_order: 0,
+    created_at: "2026-11-19 20:00:00",
+    score: null,
+    url: event.currentUrl,
+    title,
+  };
+}
+
+describe("storedPageOf", () => {
+  it("turns chunk rows into a stored page", () => {
+    expect(
+      storedPageOf([
+        row("404", { level: 0, path: [], types: ["text"] }),
+        row("more", {}),
+      ]),
+    ).toEqual({
+      title: "Not found",
+      chunks: [
+        { content: "404", path: [], level: 0, types: ["text"] },
+        { content: "more", path: [], level: undefined, types: [] },
+      ],
+    });
+  });
+
+  it("gives null without rows", () => {
+    expect(storedPageOf([])).toBeNull();
+  });
+});
+
+describe("createIngestion with a store", () => {
+  it("reports a page equal to its stored copy as unchanged", async () => {
+    registryMock().mockReturnValue(undefined);
+    const findChunksByUrl = vi.fn(async () => [
+      row("404", { level: 0, path: [], types: ["text"] }),
+    ]);
+
+    const reviewed = await createIngestion(configWith(""), process.env, {
+      findChunksByUrl,
+    })
+      .begin(job)
+      .review(event);
+
+    expect(findChunksByUrl).toHaveBeenCalledWith("example", "", event.currentUrl);
+    expect(reviewed).toMatchObject({ outcome: PageOutcome.Unchanged, result: null });
   });
 });

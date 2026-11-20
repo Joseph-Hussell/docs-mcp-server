@@ -4,6 +4,7 @@
  * and nowhere else.
  */
 import { agentTextNote } from "../pageChecks/agentTextNote";
+import { checkedLine } from "../refresh/freshness";
 import type { RankingReport } from "./RankedSearchTool";
 
 /** The line after a `no` verdict. */
@@ -24,21 +25,28 @@ export interface AnswerHeaderState {
   alsoSearched?: string[];
   /** The numbers of the results with text addressed to AI agents, as printed; noted last. */
   agentTextResults?: number[];
+  /** When the searched library version was last checked; printed only in a header that prints anyway. */
+  checkedAt?: Date;
+  /** The current time, for the age of the last check; the system clock by default. */
+  now?: Date;
 }
 
 /**
  * Formats the header: the mode line, the `LIBRARY:` line when the server chose
  * the library, the `ALSO_SEARCHED:` line when other libraries of the family
- * were searched, the `ANSWER_IN_SOURCES:` line when the decision model ranked
+ * were searched, the `CHECKED:` line when the date of the last check is known,
+ * the `ANSWER_IN_SOURCES:` line when the decision model ranked
  * the results, then the notes in pipeline order: the retrieval note, the
  * decision stage's, the answer stage's, and last the note naming the results
  * with text addressed to AI agents. Each line ends with a newline.
  * @param report The report of the decision stage, if it ran.
  * @param answerState What the answer stage did, the retrieval note when the
  *   search fell back to keyword results, the chosen library, the other
- *   libraries searched and the marked results; omitted when there is none of these.
+ *   libraries searched, the marked results and the time of the last check;
+ *   omitted when there is none of these.
  * @returns The header, or an empty string when there is no report, no answer,
- *   no note, no chosen library, no other library searched and no marked result.
+ *   no note, no chosen library, no other library searched and no marked result
+ *   (the time of the last check alone prints no header).
  */
 export function rankingHeader(
   report: RankingReport | undefined,
@@ -73,6 +81,9 @@ export function rankingHeader(
   }
   if (alsoSearched.length > 0) {
     lines.push(`ALSO_SEARCHED: ${alsoSearched.join(", ")}`);
+  }
+  if (answerState.checkedAt) {
+    lines.push(checkedLine(answerState.checkedAt, answerState.now ?? new Date()));
   }
   if (report?.mode === "ranked") {
     const verdict = report.verdict ?? "no";

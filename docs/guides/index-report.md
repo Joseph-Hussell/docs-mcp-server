@@ -10,7 +10,9 @@ Without a decision model, indexing stores the same pages and chunks as without t
 
 ```mermaid
 flowchart TD
-    A[Page fetched with content] --> B{Decision model configured}
+    A[Page fetched with content] --> Q{Title and chunks equal the stored copy}
+    Q -- yes --> U[Keep the stored copy, report the page unchanged]
+    Q -- no --> B{Decision model configured}
     B -- no --> S[Store the page, unchecked]
     B -- yes --> C{Checks paused after a failure}
     C -- yes --> S
@@ -65,6 +67,9 @@ Each run writes a report for its library version: an index run replaces the vers
 
 - when the run started, how long it took, and whether it completed, failed or was cancelled;
 - the pages by outcome: indexed, skipped by the page check, empty, failed, unsupported; for a refresh, updated, unchanged, removed, skipped and failed, and the URLs not found that had no stored page;
+- why pages were unchanged: the site answered "not modified", the content equals the stored copy, or the page was not fetched because of its sitemap date;
+- for a refresh, whether sitemap dates were used and why not, how many stored pages the sitemap dates, how many were not fetched, and how many changed without a newer date;
+- when the version was last checked: the end of its last completed index or refresh run;
 - the discovered URLs the page limit left unfetched;
 - for a crawl seeded from a sitemap, how many URLs the sitemap listed, how many were admitted to the crawl, how many of those were indexed, and each admitted URL that was not, with what happened to it;
 - how many pages were checked and not checked, or that the page check did not run;
@@ -85,6 +90,7 @@ The tool takes `library` and an optional `version`. Without `version`, it return
 Index report: supabase (unversioned)
 Source: https://supabase.com/docs/guides/
 Indexed: 2026-11-19 20:14 UTC, completed in 6 min 12 s
+Last checked: 2026-11-20 (7 days ago)
 
 Pages: 687 indexed, 6 skipped by the page check, 2 empty, 3 failed, 1 unsupported
 Page limit: 54 discovered URLs were not fetched
@@ -99,10 +105,13 @@ Low value, kept (1):
 - https://supabase.com/docs/guides/database/extensions/pg_cron: worth indexing 0.43
 
 Last refresh: 2026-11-20 03:00 UTC, completed in 1 min 2 s
-Pages: 3 updated, 684 unchanged, 0 removed, 0 skipped by the page check, 0 failed
+Pages: 3 updated, 684 unchanged (12 not modified, 70 same content, 602 not fetched), 0 removed, 0 skipped by the page check, 0 failed
+Sitemap dates: used; 650 of 687 stored pages are dated, 602 not fetched
 ```
 
-Lines that do not apply are left out. Without a decision model the page check line reads `Page check: not run (no decision model configured)` and the agent-text line is left out; that line is also left out when the decision model was configured and checked no page. A skipped page of a refresh ends with `, stored copy kept`. A refresh's `Pages` line ends with `, <n> not found` when URLs without a stored page answered "not found". A library indexed before reports existed has none; the response says so, and one is written when the library is next indexed or refreshed.
+`Last checked:` states the end of the last completed index or refresh run, with whole days since; a failed refresh does not move it. The refresh's `Pages` line lists in parentheses why pages were unchanged, each reason with a count above zero: `not modified` (the site's answer to the stored ETag), `same content` (the title and chunks equal the stored copy) and `not fetched` (the sitemap date lies before the stored copy). The `Sitemap dates` line of a refresh reads `used` or names why the dates were not used: `not used (full check)` when the last full check is older than `refresh.fullCheckDays`, `not used (turned off)` with `refresh.useSitemapDates: false`, and `not used (3 pages changed without a newer date at an earlier refresh)` after a contradiction. A refresh that counts contradictions adds `, 3 pages changed without a newer date: dates will not be used again`. [Refresh](refresh.md) explains the comparison, the dates and the schedule.
+
+Lines that do not apply are left out. Without a decision model the page check line reads `Page check: not run (no decision model configured)` and the agent-text line is left out; that line is also left out when the decision model was configured and checked no page. A skipped page of a refresh ends with `, stored copy kept`. A refresh's `Pages` line ends with `, <n> not found` when URLs without a stored page answered "not found". A report written before the reasons were counted has no parenthesis and no `Sitemap dates` line; its `Last checked:` date is taken from its completed runs. A library indexed before reports existed has none; the response says so, and one is written when the library is next indexed or refreshed.
 
 ## Settings
 
@@ -110,7 +119,7 @@ The `pageChecks` section holds the thresholds, the page length, the limit of req
 
 ## Limits
 
-- Pages already in the index are not checked. They are checked, and their chunks marked, when the library is next indexed or refreshed.
+- Pages already in the index are not checked. They are checked, and their chunks marked, when the library is next indexed, or at a refresh that finds them changed: a page equal to its stored copy is not checked again.
 - When indexing runs in a separate worker process, the worker writes the reports to its own report directory, and `get_index_report` of the server that delegates to it reads only the server's. The two share reports only when they share the directory.
 - Removing a library leaves its report file; `get_index_report` checks that the library exists before it reads one, and the next index run of the version overwrites it.
 - `read_page`, the web UI and the CLI show no marks.

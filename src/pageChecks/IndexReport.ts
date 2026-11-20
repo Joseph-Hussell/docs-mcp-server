@@ -24,6 +24,37 @@ const skippedPageSchema = z.object({
   storedCopyKept: z.boolean(),
 });
 
+/**
+ * Schema of the state of a version's checks, carried forward from run to run.
+ * Absent in report files written before scheduled refresh existed.
+ */
+export const freshnessSchema = z.object({
+  /** ISO time the last completed index or refresh run ended. */
+  checkedAt: z.string().optional(),
+  /** ISO time the last completed run that fetched every stored page ended. */
+  fullCheckAt: z.string().optional(),
+  /** False once a refresh found a page that changed although its sitemap date is older. */
+  sitemapDatesTrusted: z.boolean(),
+  /** The pages that refresh counted, while the dates are not trusted. */
+  contradicted: z.number().optional(),
+});
+
+/** Schema of a refresh run's use of sitemap dates. */
+export const sitemapDatesSchema = z.object({
+  /** Whether the run skipped fetches by sitemap date. */
+  used: z.boolean(),
+  /** Why dates were not used: turned off, a full check was due, or contradicted earlier. */
+  notUsed: z.enum(["setting", "fullCheck", "untrusted"]).optional(),
+  /** Stored pages of the version when the run began. */
+  stored: z.number(),
+  /** Stored pages the sitemap dates. */
+  dated: z.number(),
+  /** Pages not fetched because of their date. */
+  skipped: z.number(),
+  /** Fetched pages that changed although their date lies before their stored copy. */
+  contradicted: z.number(),
+});
+
 /** Schema of one run's report, as written to and read from a report file. */
 export const runReportSchema = z.object({
   /** `index` for a scrape, `refresh` for a refresh. */
@@ -54,6 +85,17 @@ export const runReportSchema = z.object({
     unsupported: z.number(),
     failed: z.number(),
     skippedByCheck: z.number(),
+    /** Why pages were unchanged; absent in reports written before it was counted. */
+    unchangedBy: z
+      .object({
+        /** The site answered "not modified" to the stored ETag. */
+        siteAnswer: z.number(),
+        /** The fetched page had the title and chunks of its stored copy. */
+        sameContent: z.number(),
+        /** The page was not fetched because of its sitemap date. */
+        sitemapDate: z.number(),
+      })
+      .optional(),
   }),
   /** Whether a decision model checked pages, and how many pages were or were not checked. */
   pageCheck: z.object({ ran: z.boolean(), checked: z.number(), notChecked: z.number() }),
@@ -80,6 +122,10 @@ export const runReportSchema = z.object({
   empty: listOf(z.string()),
   /** URLs that answered "not found": broken links, stale sitemap entries, pages removed by a refresh. */
   absent: listOf(z.string()),
+  /** A refresh run's use of sitemap dates; absent for an index run and in older reports. */
+  sitemapDates: sitemapDatesSchema.optional(),
+  /** The state of the version's checks after this run; absent in older reports. */
+  freshness: freshnessSchema.optional(),
 });
 
 /** The report of one run. */
@@ -93,6 +139,12 @@ export const indexReportFileSchema = z.object({
 
 /** A version's report file. */
 export type IndexReportFile = z.infer<typeof indexReportFileSchema>;
+
+/** The state of a version's checks. */
+export type FreshnessState = z.infer<typeof freshnessSchema>;
+
+/** A refresh run's use of sitemap dates. */
+export type SitemapDatesReport = z.infer<typeof sitemapDatesSchema>;
 
 /** What a run recorded about one progress event. */
 export interface PageRecord {
@@ -118,6 +170,12 @@ export interface PageRecord {
   markdown?: boolean;
   /** Set when the crawl had already stored another representation of the page in this run. */
   additional?: boolean;
+  /**
+   * Why an `Unchanged` page was unchanged: the site's answer to the stored
+   * ETag, content equal to the stored copy, or not fetched because of its
+   * sitemap date. Absent means the site's answer.
+   */
+  unchangedBy?: "siteAnswer" | "sameContent" | "sitemapDate";
 }
 
 /** Everything about a run other than its page records. */
@@ -140,6 +198,10 @@ export interface RunContext {
   listLimit: number;
   /** A kept page below this worth-indexing probability is listed as low value. */
   lowValueThreshold: number;
+  /** A refresh run's use of sitemap dates. */
+  sitemapDates?: SitemapDatesReport;
+  /** The state of the version's checks after this run. */
+  freshness?: FreshnessState;
 }
 
 /**
@@ -212,6 +274,12 @@ export function buildRunReport(events: PageRecord[], context: RunContext): RunRe
   );
   const count = (outcome: PageOutcome) =>
     records.filter((record) => record.outcome === outcome).length;
+  const unchangedBy = (reason: NonNullable<PageRecord["unchangedBy"]>) =>
+    records.filter(
+      (record) =>
+        record.outcome === PageOutcome.Unchanged &&
+        (record.unchangedBy ?? "siteAnswer") === reason,
+    ).length;
 
   return {
     kind: context.kind,
@@ -236,6 +304,11 @@ export function buildRunReport(events: PageRecord[], context: RunContext): RunRe
       ).length,
       failed: count(PageOutcome.Failed),
       skippedByCheck: skipped.length,
+      unchangedBy: {
+        siteAnswer: unchangedBy("siteAnswer"),
+        sameContent: unchangedBy("sameContent"),
+        sitemapDate: unchangedBy("sitemapDate"),
+      },
     },
     pageCheck: { ran, checked, notChecked: ran ? notChecked + unconfigured : 0 },
     agentText: {
@@ -295,6 +368,8 @@ export function buildRunReport(events: PageRecord[], context: RunContext): RunRe
         .filter((record) => record.outcome === PageOutcome.Absent)
         .map((record) => record.url),
     ),
+    ...(context.sitemapDates === undefined ? {} : { sitemapDates: context.sitemapDates }),
+    ...(context.freshness === undefined ? {} : { freshness: context.freshness }),
   };
 }
 

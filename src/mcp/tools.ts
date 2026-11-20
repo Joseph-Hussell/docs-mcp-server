@@ -13,6 +13,7 @@ import {
 } from "../libraries";
 import { createGetIndexReportTool, type GetIndexReportTool } from "../pageChecks";
 import type { IPipeline } from "../pipeline/trpc/interfaces";
+import { createCheckedAt } from "../refresh";
 import { AutoDetectFetcher } from "../scraper/fetcher";
 import { DocumentManagementClient } from "../store/DocumentManagementClient";
 import type { IDocumentManagement } from "../store/trpc/interfaces";
@@ -52,6 +53,11 @@ export interface McpServerTools {
   describeLibrary: DescribeLibraryTool;
   /** The logic of `get_index_report`. */
   getIndexReport: GetIndexReportTool;
+  /**
+   * Fork: when a library version was last checked, for the `CHECKED` line of
+   * `search_docs`; never rejects. Absent, the line is left out.
+   */
+  checkedAt?: (library: string, version?: string | null) => Promise<Date | undefined>;
   listJobs: ListJobsTool;
   getJobInfo: GetJobInfoTool;
   cancelJob: CancelJobTool;
@@ -111,6 +117,7 @@ export async function initializeTools(
     resolvingSearch,
     describeLibrary,
     getIndexReport: createGetIndexReportTool(docService, config),
+    checkedAt: createCheckedAt(docService, config),
     listJobs: new ListJobsTool(pipeline),
     getJobInfo: new GetJobInfoTool(pipeline),
     cancelJob: new CancelJobTool(pipeline),
