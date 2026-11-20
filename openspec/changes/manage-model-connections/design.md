@@ -284,6 +284,8 @@ Template suggestions (`embeddingTemplates.ts`), matched on the model name, case-
 | `nomic-embed` (not `nomic-embed-code`, which takes a different query prefix and no document prefix) | `search_query: {text}` | `search_document: {text}` |
 | `e5` (not `instruct`) | `query: {text}` | `passage: {text}` |
 
+Templates that are set but belong to another family are the costlier mistake: search still works, only worse, and nothing fails. For a recognized family, `mismatchedTemplates(spec, templates)` returns the family's templates when at least one template is set and either differs from the family's. The embedding test then carries a `template_mismatch` warning with the expected templates as `values`, and the process logs one warning when it creates its registry with such a configuration, so a mistake in an environment file shows in the server log without anyone opening the page. Outside a terminal the logger's default level hides warnings, so a container shows the line only with `LOG_LEVEL` at `WARN` or lower; the test on the page is the check that always shows. Both templates empty is the suggestion case above, not a mismatch.
+
 Constraints:
 
 - `applySavedConnections` runs before any configuration exists; it uses `envPaths` for the directory, as `config.ts` does, and imports nothing that loads the configuration. Its warnings go through the logger, whose default level outside a terminal hides them; the page shows the same facts (settings rejected at start).

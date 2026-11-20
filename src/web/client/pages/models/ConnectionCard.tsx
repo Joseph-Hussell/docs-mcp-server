@@ -90,12 +90,12 @@ const FIELD_TEXT: Record<ConnectionKindData, Record<string, FieldText>> = {
     queryTemplate: {
       label: "Search text template",
       help: "Some models expect a short prefix before a search. {text} stands for the search. Leave empty if the model needs none.",
-      placeholder: "search_query: {text}",
+      placeholder: "task: search result | query: {text}",
     },
     documentTemplate: {
       label: "Page text template",
       help: "The prefix before each piece of a page. {text} stands for the piece.",
-      placeholder: "search_document: {text}",
+      placeholder: "title: none | text: {text}",
     },
   },
   decision: {

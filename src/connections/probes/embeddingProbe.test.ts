@@ -254,6 +254,27 @@ describe("embeddingProbe", () => {
     }
   });
 
+  it("warns with the family's templates when another family's are set", async () => {
+    responder = embeds(8);
+
+    const result = await embeddingProbe(
+      values({
+        queryTemplate: "search_query: {text}",
+        documentTemplate: "search_document: {text}",
+      }),
+      context(),
+    );
+
+    expect(result.ok).toBe(true);
+    expect(finding(result, "template_mismatch")).toMatchObject({
+      level: "warning",
+      values: {
+        queryTemplate: "task: search result | query: {text}",
+        documentTemplate: "title: none | text: {text}",
+      },
+    });
+  });
+
   it("warns when the document template differs from the one in use", async () => {
     responder = embeds(8);
 

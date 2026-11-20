@@ -1,6 +1,7 @@
 /**
  * Input templates for embedding model families that are trained with a task
- * prefix, suggested when a connection has none set. Each family's templates
+ * prefix, suggested when a connection has none set and checked when it has
+ * some. Each family's templates
  * follow its model card; only EmbeddingGemma's are measured in this project.
  */
 
@@ -54,4 +55,31 @@ export function suggestTemplates(model: string): EmbeddingTemplates | undefined 
   return family
     ? { queryTemplate: family.queryTemplate, documentTemplate: family.documentTemplate }
     : undefined;
+}
+
+/**
+ * Finds templates that are set but are not the ones the model's family is
+ * trained with. Both templates empty is no mismatch; that case gets a suggestion.
+ * @param model The model, with or without a `provider:` prefix.
+ * @param templates The templates set for the model.
+ * @returns The family's templates when at least one template is set and either
+ *   differs from the family's after trimming; null when they match, none is set,
+ *   or the family is unknown.
+ */
+export function mismatchedTemplates(
+  model: string,
+  templates: EmbeddingTemplates,
+): EmbeddingTemplates | null {
+  const expected = suggestTemplates(model);
+  if (!expected) {
+    return null;
+  }
+  const query = templates.queryTemplate.trim();
+  const document = templates.documentTemplate.trim();
+  if (query === "" && document === "") {
+    return null;
+  }
+  return query !== expected.queryTemplate || document !== expected.documentTemplate
+    ? expected
+    : null;
 }

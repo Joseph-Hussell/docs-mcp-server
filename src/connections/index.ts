@@ -5,11 +5,13 @@
  */
 import type { IDocumentManagement } from "../store/trpc/interfaces";
 import type { AppConfig } from "../utils/config";
+import { logger } from "../utils/logger";
 import {
   getAppliedConnections,
   resolveConnectionsFilePath,
 } from "./applySavedConnections";
 import { ConnectionRegistry, type RegistryDeps } from "./ConnectionRegistry";
+import { mismatchedTemplates } from "./embeddingTemplates";
 import { SavedConnectionsFile } from "./SavedConnectionsFile";
 import type { LockReason } from "./types";
 
@@ -45,8 +47,26 @@ export function getConnectionRegistry(
 ): ConnectionRegistry | undefined {
   if (registry === undefined && config !== undefined && deps !== undefined) {
     registry = new ConnectionRegistry(config, deps);
+    warnOnMismatchedTemplates(config);
   }
   return registry;
+}
+
+/** Warns when the configured templates are not the embedding model family's. */
+function warnOnMismatchedTemplates(config: AppConfig): void {
+  const model = config.app.embeddingModel.trim();
+  if (model === "") {
+    return;
+  }
+  const expected = mismatchedTemplates(model, {
+    queryTemplate: config.embeddings.queryTemplate,
+    documentTemplate: config.embeddings.documentTemplate,
+  });
+  if (expected) {
+    logger.warn(
+      `⚠️  Embedding templates do not match the model ${model}: expected query template "${expected.queryTemplate}" and document template "${expected.documentTemplate}". The wrong prefixes lower search quality without any error; changing them needs a re-index.`,
+    );
+  }
 }
 
 /**

@@ -57,6 +57,10 @@ An embedding test SHALL report the vector dimension, whether the server accepts 
 - **WHEN** the embedding server accepts a short text and rejects a text of the splitter's maximum chunk size
 - **THEN** the test SHALL succeed with a warning naming the size that was rejected
 
+#### Scenario: Templates of another model family
+- **WHEN** an embedding connection for a recognized model family is tested with templates that differ from that family's
+- **THEN** the test SHALL succeed with a warning that states the expected templates
+
 #### Scenario: Slow decision server
 - **WHEN** a decision server answers correctly but slowly
 - **THEN** the test SHALL succeed and state the estimated seconds added per lookup

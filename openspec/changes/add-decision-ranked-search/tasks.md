@@ -24,6 +24,6 @@
 
 ## 6. Measurement before deployment
 
-- [ ] 6.1 Run the 22 Neon questions (`gd-questions-neon.json` in the fork's project test folder) through `search_docs` on a development server with `ranking` off and auto; record right-page-first, in-top-three and added time, and compare with the figures in design.md, which were measured outside the server on results de-duplicated by page
-- [ ] 6.2 Run the eight unanswerable questions from the capability test and record the verdicts
-- [ ] 6.3 Repeat 6.1 with the decision model served by llama.cpp (the vLLM server must be stopped first to free the card; ask Joe), at `poolSize` 50 and 20; record the same figures and whether any lookup exceeded the deadline
+- [x] 6.1 Run the 22 Neon questions (`gd-questions-neon.json` in the fork's project test folder) through `search_docs` on a development server with `ranking` off and auto; record right-page-first, in-top-three and added time, and compare with the figures in design.md, which were measured outside the server on results de-duplicated by page
+- [x] 6.2 Run the eight unanswerable questions from the capability test and record the verdicts
+Task 6.3 (the same run with the decision model served by llama.cpp) was dropped on 2026-11-19: the decision model is served by vLLM only.

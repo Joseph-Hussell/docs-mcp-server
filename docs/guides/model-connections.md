@@ -67,7 +67,7 @@ A failed request reports its HTTP status. It also reports the server's own error
 
 ### Embedding Test
 
-The test embeds a short text and reports the vector size and the time. It then embeds one text as long as the largest piece the splitter produces (`splitter.maxChunkSize`), wrapped in the page text template, compares the model with the one the libraries were indexed with, and checks the templates.
+The test embeds a short text and reports the vector size and the time. It then embeds one text as long as the largest piece the splitter produces (`splitter.maxChunkSize`), wrapped in the page text template, compares the model with the one the libraries were indexed with, and checks the templates. When the templates set are not the ones the model's family is trained with, the test warns and shows the expected ones.
 
 | Code | What it means | What to do |
 |:-----|:--------------|:-----------|
@@ -86,6 +86,7 @@ The test embeds a short text and reports the vector size and the time. It then e
 | `long_text_rejected` | The long text failed for another reason. | Read the message; check the server's log. |
 | `reindex_required` | The model or the vector size differs from the one the libraries were indexed with. | Saving needs confirmation; index every library again after the restart. |
 | `template_suggestion` | The model family is trained with input templates, and none are set. | Select **Use these**. |
+| `template_mismatch` | Templates are set, but they are not the ones the model family is trained with. Search works, with worse results. | Select **Use these**, then index the libraries again. |
 | `document_template_changed` | The page text template differs from the one in use. | Libraries keep vectors made with the old template until they are indexed again. |
 
 ### Decision Test

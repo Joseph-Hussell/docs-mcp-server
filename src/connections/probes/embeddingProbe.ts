@@ -16,7 +16,11 @@ import {
   isValidEmbeddingTemplate,
 } from "../../store/embeddings/EmbeddingTemplate";
 import type { EmbeddingConfigInfo } from "../../store/types";
-import { type EmbeddingTemplates, suggestTemplates } from "../embeddingTemplates";
+import {
+  type EmbeddingTemplates,
+  mismatchedTemplates,
+  suggestTemplates,
+} from "../embeddingTemplates";
 import type { ProbeFinding, ProbeResult } from "../types";
 import {
   createFailureCapture,
@@ -281,7 +285,7 @@ function compareWithIndex(
   ];
 }
 
-/** The template suggestion and the changed-document-template warning. */
+/** The template suggestion, the mismatch and the changed-document-template warnings. */
 function checkTemplates(
   values: EmbeddingProbeValues,
   spec: string,
@@ -301,6 +305,21 @@ function checkTemplates(
         documentTemplate: suggestion.documentTemplate,
       },
       message: `This model family is trained with input templates. Query template: "${suggestion.queryTemplate}". Document template: "${suggestion.documentTemplate}".`,
+    });
+  }
+  const expected = mismatchedTemplates(spec, {
+    queryTemplate: values.queryTemplate,
+    documentTemplate: values.documentTemplate,
+  });
+  if (expected) {
+    findings.push({
+      level: "warning",
+      code: "template_mismatch",
+      values: {
+        queryTemplate: expected.queryTemplate,
+        documentTemplate: expected.documentTemplate,
+      },
+      message: `These templates are not the ones this model family is trained with. Expected query template: "${expected.queryTemplate}". Expected document template: "${expected.documentTemplate}". The wrong prefixes lower search quality without any error.`,
     });
   }
   if (values.documentTemplate !== inUse.documentTemplate) {

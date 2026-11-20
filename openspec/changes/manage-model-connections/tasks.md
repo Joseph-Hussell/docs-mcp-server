@@ -28,10 +28,11 @@
 
 - [x] 5.1 Add `api/connectionHooks.ts`, `pages/Models.tsx`, `pages/models/ConnectionCard.tsx` and `TestResult.tsx`, the route in `App.tsx` and the link in `Sidebar.tsx`, following `src/web/client/CONVENTIONS.md`; verify with component tests: a field from the environment rendered read-only with its label, a key field never pre-filled, the state pill for each state, findings listed by severity, the restart notice on the embedding card, the confirmation dialog before a model change, the locked banner with its reason
 - [x] 5.2 Add `docs/guides/model-connections.md`: the three connections and what each adds; the presets; the variable behind every field; what each test checks and what its findings mean; setting up with a secret manager and locking the page; serving the decision model with llama.cpp and with vLLM; what needs a restart
+- [x] 5.3 Warn about embedding templates of another model family: `mismatchedTemplates` in `embeddingTemplates.ts`, a `template_mismatch` warning in the embedding test, one warning in the server log when the registry is created with such a configuration; the page's template placeholders show the templates of the model in the model placeholder; `.env.example` lists the model settings and the templates per family
 
 ## 6. Check on a running server
 
 - [ ] 6.1 In a container built from the branch with empty volumes: connect an embedding server, a decision server and an answer model from the page only; restart the container; confirm all three are still connected and `search_docs` returns a written answer
 - [ ] 6.2 In the same container: save an embedding address that does not answer by editing `connections.json` directly, restart, and confirm the server comes up on the second start with the settings marked rejected
 - [x] 6.3 Start with every setting supplied through the environment and confirm every field is read-only; start with `DOCS_MCP_CONNECTIONS_EDITABLE=false` and confirm saves are refused
-- [ ] 6.4 Run the decision test against llama.cpp and against vLLM on the same machine and record both estimates next to the measured time of a real lookup
+- [x] 6.4 Run the decision test against vLLM and record its estimate next to the measured time of a real lookup (2026-11-19: estimate 1.7 s for a pool of 50, measured median 1.23 s; the llama.cpp half was dropped, the decision model is served by vLLM only)

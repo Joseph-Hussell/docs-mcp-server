@@ -25,5 +25,5 @@
 
 ## 6. Measurement before deployment
 
-- [ ] 6.1 Run the four questions of the earlier prompt test and one question of each remaining kind through `search_docs` on a development server against each model intended for use; record correctness by reading each answer against its sources, tokens returned and time
-- [ ] 6.2 Run the 22 Neon questions with and without the decision stage and record how many answers cite the known right page
+- [x] 6.1 Run the four questions of the earlier prompt test and one question of each remaining kind through `search_docs` on a development server against each model intended for use; record correctness by reading each answer against its sources, tokens returned and time
+- [x] 6.2 Run the 22 Neon questions with and without the decision stage and record how many answers cite the known right page

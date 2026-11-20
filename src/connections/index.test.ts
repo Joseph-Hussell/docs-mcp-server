@@ -28,7 +28,36 @@ describe("getConnectionRegistry", () => {
 
   afterEach(() => {
     fs.rmSync(directory, { recursive: true, force: true });
+    vi.restoreAllMocks();
   });
+
+  function depsIn(dir: string) {
+    return {
+      file: new SavedConnectionsFile(path.join(dir, "connections.json")),
+      applied: undefined,
+      env: {},
+    };
+  }
+
+  function gemmaWith(queryTemplate: string, documentTemplate: string): AppConfig {
+    return {
+      ...defaults,
+      app: { ...defaults.app, embeddingModel: "openai:embeddinggemma-300m" },
+      embeddings: { ...defaults.embeddings, queryTemplate, documentTemplate },
+    };
+  }
+
+  async function templateWarnings(config: AppConfig): Promise<string[]> {
+    const { logger } = await import("../utils/logger");
+    const warned: string[] = [];
+    vi.spyOn(logger, "warn").mockImplementation((message: string) => {
+      warned.push(message);
+    });
+    const { getConnectionRegistry } = await import("./index");
+    getConnectionRegistry(config, depsIn(directory));
+    getConnectionRegistry(config, depsIn(directory));
+    return warned.filter((message) => message.includes("Embedding templates"));
+  }
 
   it("creates one registry per process and returns it afterwards", async () => {
     const { getConnectionRegistry } = await import("./index");
@@ -45,6 +74,24 @@ describe("getConnectionRegistry", () => {
     expect(before).toBeUndefined();
     expect(second).toBe(first);
     expect(getConnectionRegistry()).toBe(first);
+  });
+
+  it("warns once when the templates are not the embedding model family's", async () => {
+    const warned = await templateWarnings(
+      gemmaWith("search_query: {text}", "search_document: {text}"),
+    );
+
+    expect(warned).toEqual([
+      '⚠️  Embedding templates do not match the model openai:embeddinggemma-300m: expected query template "task: search result | query: {text}" and document template "title: none | text: {text}". The wrong prefixes lower search quality without any error; changing them needs a re-index.',
+    ]);
+  });
+
+  it("does not warn when the templates are the embedding model family's", async () => {
+    const warned = await templateWarnings(
+      gemmaWith("task: search result | query: {text}", "title: none | text: {text}"),
+    );
+
+    expect(warned).toEqual([]);
   });
 });
 
