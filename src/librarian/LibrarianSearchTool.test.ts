@@ -125,6 +125,21 @@ describe("LibrarianSearchTool", () => {
     expect(result).toEqual({ results: results(2), report, answer: ANSWER });
   });
 
+  it("keeps agentText on the results it returns when the answer stage falls back", async () => {
+    const marked = results(2).map((result, i) =>
+      i === 1 ? { ...result, agentText: true } : result,
+    );
+    const { ranked } = fakeRanked({ results: marked });
+    const { stage } = fakeStage(async () => {
+      throw new LibrarianUnavailableError("down");
+    });
+
+    const result = await new LibrarianSearchTool(ranked, () => stage).execute(OPTIONS);
+
+    expect(result.answer).toBeUndefined();
+    expect(result.results.map((r) => r.agentText)).toEqual([undefined, true]);
+  });
+
   it("does not ask the model after a no verdict", async () => {
     const report = {
       mode: "ranked" as const,

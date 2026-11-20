@@ -147,6 +147,35 @@ describe("RankedSearchTool", () => {
     }
   });
 
+  it("keeps agentText on the results it ranks and on those it returns in search order", async () => {
+    const marked = (options: SearchToolOptions) => ({
+      results: results(Math.min(options.limit ?? 5, 3)).map((result, i) =>
+        i === 0 ? { ...result, agentText: true } : result,
+      ),
+    });
+    const cases: Array<[label: string, stage: DecisionStage | null]> = [
+      ["ranked", stageOf(fakeRanker().ranker)],
+      ["fall-back", stageOf(failingRanker(new DecisionUnavailableError("down")).ranker)],
+      ["no stage", null],
+    ];
+
+    for (const [label, stage] of cases) {
+      const search = {
+        execute: vi.fn(async (options: SearchToolOptions) => marked(options)),
+      };
+      const tool = new RankedSearchTool(search as unknown as SearchTool, () => stage);
+
+      const result = await tool.execute(request);
+
+      expect
+        .soft(
+          result.results.filter((r) => r.agentText === true).map((r) => r.content),
+          label,
+        )
+        .toEqual(["r1"]);
+    }
+  });
+
   it("rethrows the search tool's errors without asking the model", async () => {
     const error = new LibraryNotFoundInStoreError("nope", []);
     const execute = vi.fn(async () => {

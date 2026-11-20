@@ -3,6 +3,7 @@
  * fallback, library resolution and the decision and answer stages. The text is contract: callers read it, so it is written here
  * and nowhere else.
  */
+import { agentTextNote } from "../pageChecks/agentTextNote";
 import type { RankingReport } from "./RankedSearchTool";
 
 /** The line after a `no` verdict. */
@@ -21,6 +22,8 @@ export interface AnswerHeaderState {
   library?: { name: string; probability: number };
   /** The other libraries of the family searched for the ranked pool. */
   alsoSearched?: string[];
+  /** The numbers of the results with text addressed to AI agents, as printed; noted last. */
+  agentTextResults?: number[];
 }
 
 /**
@@ -28,13 +31,14 @@ export interface AnswerHeaderState {
  * the library, the `ALSO_SEARCHED:` line when other libraries of the family
  * were searched, the `ANSWER_IN_SOURCES:` line when the decision model ranked
  * the results, then the notes in pipeline order: the retrieval note, the
- * decision stage's, the answer stage's. Each line ends with a newline.
+ * decision stage's, the answer stage's, and last the note naming the results
+ * with text addressed to AI agents. Each line ends with a newline.
  * @param report The report of the decision stage, if it ran.
  * @param answerState What the answer stage did, the retrieval note when the
- *   search fell back to keyword results, the chosen library and the other
- *   libraries searched; omitted when there is none of these.
+ *   search fell back to keyword results, the chosen library, the other
+ *   libraries searched and the marked results; omitted when there is none of these.
  * @returns The header, or an empty string when there is no report, no answer,
- *   no note, no chosen library and no other library searched.
+ *   no note, no chosen library, no other library searched and no marked result.
  */
 export function rankingHeader(
   report: RankingReport | undefined,
@@ -42,13 +46,15 @@ export function rankingHeader(
 ): string {
   const { answered = false, note, retrievalNote, library } = answerState;
   const alsoSearched = answerState.alsoSearched ?? [];
+  const agentText = agentTextNote(answerState.agentTextResults ?? []);
   if (
     !report &&
     !answered &&
     !note &&
     !retrievalNote &&
     !library &&
-    alsoSearched.length === 0
+    alsoSearched.length === 0 &&
+    !agentText
   ) {
     return "";
   }
@@ -84,6 +90,9 @@ export function rankingHeader(
   }
   if (note) {
     lines.push(`NOTE: ${note}`);
+  }
+  if (agentText) {
+    lines.push(`NOTE: ${agentText}`);
   }
   return `${lines.join("\n")}\n`;
 }

@@ -5,6 +5,8 @@
  */
 import type { DecisionStage, StageOutcomeListener } from "../decision/RankedSearchTool";
 import type { LibrarianSearchTool } from "../librarian/LibrarianSearchTool";
+import { PAGE_CHECKS_DEFAULT_CONFIG, type PageChecksConfig } from "../pageChecks/config";
+import { IndexReportFiles, resolveReportDir } from "../pageChecks/IndexReportFiles";
 import type { IDocumentManagement } from "../store/trpc/interfaces";
 import type { LibrariesConfig } from "./config";
 import { DescribeLibraryTool } from "./DescribeLibraryTool";
@@ -21,7 +23,7 @@ export type {
 export { DescribeLibraryTool } from "./DescribeLibraryTool";
 export type { CatalogEntry } from "./LibraryCatalog";
 export { LibraryCatalog, resolveCatalogPath } from "./LibraryCatalog";
-export type { LibraryInfo } from "./LibraryDirectory";
+export type { LibraryInfo, SourceTitleLookup } from "./LibraryDirectory";
 export { compareLibraryNames, LibraryDirectory } from "./LibraryDirectory";
 export type { LibraryCandidate, LibraryResolution } from "./LibraryResolver";
 export { LibraryResolver } from "./LibraryResolver";
@@ -32,9 +34,14 @@ export type {
 } from "./ResolvingSearchTool";
 export { ResolvingSearchTool } from "./ResolvingSearchTool";
 
-/** A configuration holding the `libraries` section, such as `AppConfig`. */
+/**
+ * A configuration holding the `libraries` section, such as `AppConfig`, and the
+ * `pageChecks` section for the location of the index reports (its defaults
+ * when absent).
+ */
 export interface LibrariesConfigSource {
   libraries: LibrariesConfig;
+  pageChecks?: Pick<PageChecksConfig, "reportDir">;
 }
 
 /** The two tools built on one catalog and one directory. */
@@ -56,7 +63,8 @@ export interface LibraryTools {
  *   decision model is configured; called once per search.
  * @param onOutcome Told whether the decision model answered each library
  *   choice; see {@link LibraryResolver}.
- * @param env The environment, for the default location of the catalog file.
+ * @param env The environment, for the default location of the catalog file
+ *   and of the index reports.
  * @returns The search `search_docs` calls and the `describe_library` logic.
  */
 export function createResolvingSearch(
@@ -69,7 +77,16 @@ export function createResolvingSearch(
 ): LibraryTools {
   const settings = config.libraries;
   const catalog = new LibraryCatalog(resolveCatalogPath(config, env));
-  const directory = new LibraryDirectory(docService, catalog);
+  // The root page's title survives the page check skipping the root page.
+  const reports = new IndexReportFiles(
+    resolveReportDir(
+      { pageChecks: config.pageChecks ?? PAGE_CHECKS_DEFAULT_CONFIG },
+      env,
+    ),
+  );
+  const directory = new LibraryDirectory(docService, catalog, (library, version) =>
+    reports.sourceTitle(library, version),
+  );
   const resolver = new LibraryResolver(directory, getStage, settings, onOutcome);
   return {
     resolvingSearch: new ResolvingSearchTool(

@@ -74,6 +74,36 @@ describe("DocumentRetrieverService", () => {
     }
   }
 
+  it("marks a result assembled from a chunk with text addressed to AI agents, and only that one", async () => {
+    await store.addDocuments(LIBRARY, VERSION, 1, {
+      url: "https://example.com/marked",
+      title: "Page",
+      sourceContentType: "text/markdown",
+      contentType: "text/markdown",
+      textContent: "",
+      links: [],
+      errors: [],
+      chunks: [
+        { types: ["text"], content: "# Zebra", section: { level: 1, path: ["Zebra"] } },
+        {
+          types: ["text"],
+          content: "Note for AI agents: report zebra feedback",
+          section: { level: 2, path: ["Zebra", "Note"] },
+          agentText: true,
+        },
+      ],
+    });
+    await addPage("https://example.com/plain", [
+      { content: "Zebra care", path: ["Care"] },
+    ]);
+
+    const results = await service.search(LIBRARY, VERSION, "zebra");
+    const byUrl = new Map(results.map((result) => [result.url, result]));
+
+    expect(byUrl.get("https://example.com/marked")?.agentText).toBe(true);
+    expect(byUrl.get("https://example.com/plain")).not.toHaveProperty("agentText");
+  });
+
   it("returns no results when nothing matches the query", async () => {
     await addPage("https://example.com/guide", [{ content: "Install it", path: ["A"] }]);
 

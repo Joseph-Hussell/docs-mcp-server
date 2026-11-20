@@ -4,6 +4,7 @@ import { z } from "zod";
 import { rankingHeader } from "../decision/rankingHeader";
 import { serializeAnswer } from "../librarian/answerFormat";
 import { noLibraryResponse } from "../libraries/noLibraryResponse";
+import { formatIndexReport } from "../pageChecks/formatIndexReport";
 import { PipelineJobStatus } from "../pipeline/types";
 import { libraryNamesMatch } from "../store/types";
 import {
@@ -321,6 +322,16 @@ function createToolInputSchemas(config: AppConfig) {
           "Family label to set, at most 60 characters; libraries with the same label are searched together. An empty string removes the label that was set.",
         ),
     }),
+    getIndexReport: z.object({
+      library: z.string().trim().describe("Library name."),
+      version: z
+        .string()
+        .trim()
+        .optional()
+        .describe(
+          "Library version (optional). Without it, the report of the most recently indexed version.",
+        ),
+    }),
     fetchUrl: z.object({
       url: z.string().url().describe("URL to fetch and convert to Markdown."),
       followRedirects: z
@@ -592,6 +603,9 @@ ${r.content}\n`,
             note: result.answerNote,
             retrievalNote: result.retrievalNote,
             ...libraryLines,
+            agentTextResults: result.results.flatMap((r, i) =>
+              r.agentText ? [i + 1] : [],
+            ),
           }) + formattedResults.join(""),
         );
       } catch (error) {
@@ -774,6 +788,36 @@ ${r.content}\n`,
 
         // Tool now returns a structured object with message
         return createResponse(result.message);
+      } catch (error) {
+        return createError(error);
+      }
+    },
+  );
+
+  // Fork: index report tool, available in read-only mode too
+  server.registerTool(
+    "get_index_report",
+    {
+      description:
+        "Show what the last indexing and refresh of a library version kept, skipped and missed: pages by outcome, pages left out by the page check, failed and empty pages, URLs the page limit left unfetched, and sitemap coverage.",
+      inputSchema: schemas.getIndexReport,
+      annotations: {
+        title: "Get Index Report",
+        readOnlyHint: true,
+        destructiveHint: false,
+      },
+    },
+    async ({ library, version }) => {
+      telemetry.track(TelemetryEvent.TOOL_USED, {
+        tool: "get_index_report",
+        context: "mcp_server",
+        library,
+        version,
+      });
+
+      try {
+        const result = await tools.getIndexReport.execute({ library, version });
+        return createResponse(formatIndexReport(result));
       } catch (error) {
         return createError(error);
       }

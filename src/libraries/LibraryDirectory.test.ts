@@ -151,6 +151,48 @@ describe("LibraryDirectory", () => {
     expect(neon.description).toBe("First");
   });
 
+  describe("with the source title recorded by the index report", () => {
+    const pages = [
+      { url: "https://neon.com/a", title: "Shallow", depth: 0 },
+      { url: "https://neon.com/docs", title: "Neon Docs", depth: 1 },
+    ];
+
+    /** The description of neon indexed from `sourceUrl`, with `recorded` as the report's title. */
+    async function descriptionWith(sourceUrl: string, recorded: string | null) {
+      const fake = fakeDocService([{ name: "neon", sourceUrl, pages }]);
+      const lookup = vi.fn((_library: string, _version: string) => recorded);
+      const directory = new LibraryDirectory(fake.service, fakeCatalog(), lookup);
+      const [neon] = await directory.list();
+      return { description: neon.description, lookup };
+    }
+
+    it("takes the stored page at the source URL over the report's title", async () => {
+      const { description, lookup } = await descriptionWith(
+        "https://neon.com/docs",
+        "Recorded",
+      );
+
+      expect(description).toBe("Neon Docs");
+      expect(lookup).not.toHaveBeenCalled();
+    });
+
+    it("takes the report's title when no stored page has the source URL", async () => {
+      const { description, lookup } = await descriptionWith(
+        "https://neon.com/home",
+        "Neon Home",
+      );
+
+      expect(description).toBe("Neon Home");
+      expect(lookup).toHaveBeenCalledWith("neon", "");
+    });
+
+    it("takes the page of lowest depth when the report has no title", async () => {
+      const { description } = await descriptionWith("https://neon.com/home", null);
+
+      expect(description).toBe("Shallow");
+    });
+  });
+
   it("cuts a root page title to 120 characters", async () => {
     const { directory } = directoryOf([
       {

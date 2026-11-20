@@ -34,6 +34,7 @@ export interface DbChunkMetadata {
   path?: string[]; // Hierarchical path in document
   // TODO: Check if `types` is properly used
   types?: string[]; // Types of content in this chunk (e.g., "text", "code", "table")
+  agentText?: boolean; // Fork: set only when the chunk contains text addressed to AI agents
   // TODO: Enable additional metadata fields again once we have a clear schema for what metadata we want to store with each chunk.
   // Allow for additional chunk-specific metadata
   // [key: string]: unknown;
@@ -98,6 +99,8 @@ export interface StoreSearchResult {
   score: number | null;
   mimeType?: string | null;
   sourceMimeType?: string | null;
+  /** Fork: set when the content was assembled from a chunk with text addressed to AI agents. */
+  agentText?: boolean;
 }
 
 /**

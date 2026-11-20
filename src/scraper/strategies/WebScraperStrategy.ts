@@ -6,6 +6,7 @@
 import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { noteSitemapSeeds } from "../../pageChecks/sitemapSeeds";
 import type { ProgressCallback } from "../../types";
 import type { AppConfig } from "../../utils/config";
 import { logger } from "../../utils/logger";
@@ -472,6 +473,13 @@ export class WebScraperStrategy extends BaseScraperStrategy {
         links: urls.map((url) => ({ title: url, url, optional: false })),
       },
     });
+    // Fork: the index report states how many of these URLs were indexed.
+    noteSitemapSeeds(
+      options.library,
+      options.version,
+      urls.length,
+      admitted.map(({ url }) => url),
+    );
     return admitted.map(({ url }) => ({ url, depth: 0, fromSitemap: true }));
   }
 

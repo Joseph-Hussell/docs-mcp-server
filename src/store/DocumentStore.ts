@@ -2340,6 +2340,8 @@ export class DocumentStore {
               types: chunk.types,
               level: chunk.section.level,
               path: chunk.section.path,
+              // Fork: the key exists only on a marked chunk, so other rows are unchanged.
+              ...(chunk.agentText === true ? { agentText: true } : {}),
             } satisfies DbChunkMetadata),
             i, // sort_order within this page
           );

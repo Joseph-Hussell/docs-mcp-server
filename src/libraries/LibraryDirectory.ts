@@ -55,6 +55,12 @@ interface DescribedLibrary {
 }
 
 /**
+ * Gives the title of the page at a version's source URL as the last index run
+ * recorded it, whether or not the page was stored; `null` when none is recorded.
+ */
+export type SourceTitleLookup = (library: string, version: string) => string | null;
+
+/**
  * The indexed libraries with descriptions and families. The list is cached for
  * 30 s; root page titles are cached per library and index date for the life
  * of the process.
@@ -62,6 +68,7 @@ interface DescribedLibrary {
 export class LibraryDirectory {
   private readonly docService: IDocumentManagement;
   private readonly catalog: LibraryCatalog;
+  private readonly sourceTitle: SourceTitleLookup | undefined;
   private cache: { at: number; libraries: Promise<LibraryInfo[]> } | undefined;
   /** Root page titles by library name and the version's `indexedAt`. */
   private readonly titles = new Map<string, string>();
@@ -69,10 +76,17 @@ export class LibraryDirectory {
   /**
    * @param docService Lists the libraries and the pages of a version.
    * @param catalog The descriptions and family labels that were set.
+   * @param sourceTitle The title recorded for the page at a version's source
+   *   URL, used when no stored page has that URL (the page check skipped it).
    */
-  constructor(docService: IDocumentManagement, catalog: LibraryCatalog) {
+  constructor(
+    docService: IDocumentManagement,
+    catalog: LibraryCatalog,
+    sourceTitle?: SourceTitleLookup,
+  ) {
     this.docService = docService;
     this.catalog = catalog;
+    this.sourceTitle = sourceTitle;
   }
 
   /**
@@ -176,11 +190,16 @@ export class LibraryDirectory {
         { limit: ROOT_PAGE_SCAN },
       );
       const source = version.sourceUrl ? withoutTrailingSlash(version.sourceUrl) : null;
-      const root =
-        pages.find(
-          (page) => source !== null && withoutTrailingSlash(page.url) === source,
-        ) ?? [...pages].sort(byDepthThenUrl)[0];
-      const title = (root?.title ?? "")
+      const atSource = pages.find(
+        (page) => source !== null && withoutTrailingSlash(page.url) === source,
+      );
+      const rawTitle =
+        atSource !== undefined
+          ? (atSource.title ?? "")
+          : (this.recordedSourceTitle(name, version.ref.version) ??
+            [...pages].sort(byDepthThenUrl)[0]?.title ??
+            "");
+      const title = rawTitle
         .replace(/\s+/g, " ")
         .trim()
         .slice(0, MAX_TITLE_LENGTH)
@@ -190,6 +209,19 @@ export class LibraryDirectory {
     } catch (error) {
       logger.debug(`Root page title of ${name} could not be read: ${String(error)}`);
       return "";
+    }
+  }
+
+  /** The title recorded for the source URL's page, or `null` when there is none. */
+  private recordedSourceTitle(name: string, version: string): string | null {
+    try {
+      const title = this.sourceTitle?.(name, version)?.trim();
+      return title ? title : null;
+    } catch (error) {
+      logger.debug(
+        `Recorded source title of ${name} could not be read: ${String(error)}`,
+      );
+      return null;
     }
   }
 }

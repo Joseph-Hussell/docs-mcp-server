@@ -141,6 +141,10 @@ export class DocumentRetrieverService {
       score: maxScore,
       mimeType,
       sourceMimeType,
+      // Fork: set only when an assembled chunk contains text addressed to AI agents.
+      ...(selectedChunks.some((chunk) => chunk.metadata.agentText === true)
+        ? { agentText: true }
+        : {}),
     };
   }
 

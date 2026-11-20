@@ -496,6 +496,22 @@ Settings for choosing the library of a `search_docs` query that names none, and 
 | `timeoutMs` | `5000` | Deadline for choosing the library (ms), a positive integer. When it passes, the response lists the libraries that may fit. |
 | `catalogFile` | `""` | Path of the file that keeps the descriptions and families set with `describe_library`. Empty puts `library-catalog.json` in the directory of the saved model connections file. |
 
+### Page Checks (`pageChecks`)
+
+Settings for the checks a decision model makes of each page and chunk while a library is indexed, and for the index report every index and refresh run writes. [Index Report](../guides/index-report.md) explains the checks and the report. The checks need a decision model (`decision.baseUrl`); the report is written without one too.
+
+| Option | Default | Description |
+|:-------|:--------|:------------|
+| `skipThreshold` | `0.2` | Probability, from 0 to 1, of the page holding documentation worth indexing under which a page of a no-content kind (error page, sign-in wall, consent notice, browser check) is not stored. `0` never skips a page. |
+| `lowValueThreshold` | `0.5` | Probability, from 0 to 1, under which a stored page is listed in the report as low value. |
+| `agentTextThreshold` | `0.5` | Probability, from 0 to 1, at or above which a chunk is marked as containing text addressed to AI agents. |
+| `pageChars` | `6000` | Characters of a page the page check reads, from 500 to 40000. |
+| `maxConcurrency` | `16` | Requests to the decision model in flight at the same time, from 1 to 64, shared by every job of the process. |
+| `timeoutMs` | `10000` | Deadline of one request (ms), from 500 to 120000. A page or chunk whose request misses it is stored unchecked. |
+| `retryAfterMs` | `30000` | After a failed request, pages and chunks are stored unchecked for this long (ms), from 0 to 3600000, and then the checks resume. |
+| `listLimit` | `200` | Entries of each list in a report, from 10 to 5000. The full count is stated beside each list. |
+| `reportDir` | `""` | Directory of the report files. Empty puts `index-reports` in the directory of the saved model connections file. |
+
 ### Model Connections (`connections`)
 
 | Option | Default | Description |

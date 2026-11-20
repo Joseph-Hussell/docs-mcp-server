@@ -22,6 +22,8 @@ export interface Chunk {
     level: number;
     path: string[];
   };
+  /** Set when the chunk contains text addressed to AI agents (fork: page checks). */
+  agentText?: boolean;
 }
 
 /**

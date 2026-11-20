@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { type MockSite, mockSite } from "../../../test/mock-site";
+import { takeSitemapSeeds } from "../../pageChecks/sitemapSeeds";
 import { type AppConfig, loadConfig } from "../../utils/config";
 import { logger } from "../../utils/logger";
 import { PipelineFactory } from "../pipelines/PipelineFactory";
@@ -869,6 +870,37 @@ describe("WebScraperStrategy", () => {
     // a member would still fail, read through FileFetcher, which cannot stat a path
     // inside a zip (ENOTDIR).
     it.todo("indexes the members of an archive served at the start URL");
+  });
+
+  describe("sitemap seeds for the index report", () => {
+    it("notes the listed count and the admitted URLs for the job's library and version", async () => {
+      site
+        .page("/docs/", html("Docs"))
+        .notFound("/docs/llms.txt")
+        .notFound("/llms.txt")
+        .page(
+          "/docs/sitemap.xml",
+          `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${[
+            `${ROOT}docs/orphan`,
+            `${ROOT}blog/post`,
+          ]
+            .map((url) => `<url><loc>${url}</loc></url>`)
+            .join("")}</urlset>`,
+          { type: "application/xml" },
+        )
+        .page("/docs/orphan", html("Orphan"));
+      const strategy = new WebScraperStrategy({
+        ...config,
+        scraper: { ...config.scraper, useSitemap: true },
+      });
+
+      await crawl({ url: `${ROOT}docs/`, library: "Seeded", version: "2.0" }, strategy);
+
+      expect(takeSitemapSeeds("seeded", "2.0")).toEqual({
+        listed: 2,
+        admitted: [`${ROOT}docs/orphan`],
+      });
+    });
   });
 
   describe("cleanup", () => {

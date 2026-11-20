@@ -1,3 +1,4 @@
+import type { Ingestion } from "../pageChecks";
 import type { ScraperService } from "../scraper";
 import {
   PageOutcome,
@@ -33,11 +34,18 @@ export class PipelineWorker {
   // Dependencies are passed in, making the worker stateless regarding specific jobs
   private readonly store: DocumentManagementService;
   private readonly scraperService: ScraperService;
+  private readonly ingestion: Ingestion | undefined;
 
   // Constructor accepts dependencies needed for execution
-  constructor(store: DocumentManagementService, scraperService: ScraperService) {
+  // Fork: `ingestion` reviews each page event and writes the run's index report.
+  constructor(
+    store: DocumentManagementService,
+    scraperService: ScraperService,
+    ingestion?: Ingestion,
+  ) {
     this.store = store;
     this.scraperService = scraperService;
+    this.ingestion = ingestion;
   }
 
   /**
@@ -50,6 +58,12 @@ export class PipelineWorker {
     const signal = abortController.signal;
 
     logger.debug(`[${jobId}] Worker starting job for ${library}@${version}`);
+    const run = this.ingestion?.begin({
+      library,
+      version,
+      sourceUrl: job.sourceUrl ?? scraperOptions.url,
+      isRefresh: scraperOptions.isRefresh === true,
+    });
 
     try {
       // Clear existing documents for this library/version before scraping
@@ -69,11 +83,12 @@ export class PipelineWorker {
       // --- Core Job Logic ---
       await this.scraperService.scrape(
         scraperOptions,
-        async (progress: ScraperProgressEvent) => {
+        async (event: ScraperProgressEvent) => {
           // Check for cancellation signal before processing each document
           if (signal.aborted) {
             throw new CancellationError("Job cancelled during scraping progress");
           }
+          const progress = run ? await run.review(event) : event;
 
           // Update job object directly (manager holds the reference)
           // Report progress via manager's callback (single source of truth)
@@ -115,10 +130,13 @@ export class PipelineWorker {
       if (signal.aborted) {
         throw new CancellationError("Job cancelled");
       }
+      await run?.finish("completed");
 
       // If successful and not cancelled, the manager will handle status update
       logger.debug(`[${jobId}] Worker finished job successfully.`);
     } catch (error) {
+      const cancelled = error instanceof CancellationError || signal.aborted;
+      await run?.finish(cancelled ? "cancelled" : "failed");
       // Re-throw error to be caught by the manager in _runJob
       logger.warn(`⚠️  [${jobId}] Worker encountered error: ${error}`);
       throw error;

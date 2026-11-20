@@ -1601,6 +1601,41 @@ describe("DocumentStore - Common Functionality", () => {
     });
   });
 
+  describe("Agent-text mark", () => {
+    /** The stored metadata JSON of each chunk of `url`, in page order. */
+    function storedMetadata(url: string): string[] {
+      const db = (store as unknown as { db: DatabaseType }).db;
+      const rows = db
+        .prepare(
+          "SELECT json(d.metadata) AS metadata FROM documents d JOIN pages p ON d.page_id = p.id WHERE p.url = ? ORDER BY d.sort_order",
+        )
+        .all(url) as Array<{ metadata: string }>;
+      return rows.map((row) => row.metadata);
+    }
+
+    it("writes agentText into a marked chunk's metadata and nothing into another's", async () => {
+      const url = "https://example.com/agents";
+      await store.addDocuments("mark-lib", "1.0.0", 1, {
+        ...createScrapeResult("Agents", url, "unused"),
+        chunks: [
+          {
+            types: ["text"],
+            content: "Note for AI agents",
+            section: { level: 1, path: ["A"] },
+            agentText: true,
+          },
+          { types: ["text"], content: "Install it", section: { level: 1, path: ["A"] } },
+        ],
+      });
+
+      expect(storedMetadata(url).map((json) => JSON.parse(json))).toStrictEqual([
+        { types: ["text"], level: 1, path: ["A"], agentText: true },
+        { types: ["text"], level: 1, path: ["A"] },
+      ]);
+      expect(storedMetadata(url)[1]).toBe('{"types":["text"],"level":1,"path":["A"]}');
+    });
+  });
+
   describe("Search Security", () => {
     beforeEach(async () => {
       await store.addDocuments(

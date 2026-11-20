@@ -10,6 +10,7 @@
 import { v4 as uuidv4 } from "uuid";
 import type { EventBusService } from "../events/EventBusService";
 import { EventType } from "../events/types";
+import { createIngestion, type Ingestion } from "../pageChecks";
 import { ScraperRegistry, ScraperService } from "../scraper";
 import type { ScraperOptions, ScraperProgressEvent } from "../scraper/types";
 import { ScrapeMode } from "../scraper/types";
@@ -77,6 +78,8 @@ export class PipelineManager implements IPipeline {
   private interruptedJobs: InterruptedJobs;
   private eventBus: EventBusService;
   private appConfig: AppConfig;
+  /** Fork: the page checks and index reports of every job. */
+  private readonly ingestion: Ingestion;
   /** Marks this manager's unfinished jobs alive while it runs. */
   private heartbeatTimer: NodeJS.Timeout | undefined;
   /** Decides on versions that were alive at start, once they could be silent. */
@@ -95,6 +98,7 @@ export class PipelineManager implements IPipeline {
     // ScraperService needs a registry. We create one internally for the manager.
     const registry = new ScraperRegistry(this.appConfig);
     this.scraperService = new ScraperService(registry);
+    this.ingestion = createIngestion(this.appConfig);
   }
 
   /**
@@ -853,7 +857,7 @@ export class PipelineManager implements IPipeline {
 
     // Instantiate a worker for this job.
     // Dependencies (store, scraperService) are held by the manager.
-    const worker = new PipelineWorker(this.store, this.scraperService);
+    const worker = new PipelineWorker(this.store, this.scraperService, this.ingestion);
 
     try {
       // Delegate the actual work to the worker

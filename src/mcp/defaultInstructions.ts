@@ -21,7 +21,8 @@ const DISCOVER =
 const INDEX =
   "- `fetch_url` is for libraries that are not indexed: read their documentation to answer now. " +
   "`scrape_docs` can index a library so later searches find it. " +
-  "Indexing runs in the background: check progress with `get_job_info` and search once the job has completed.";
+  "Indexing runs in the background: check progress with `get_job_info` and search once the job has completed. " +
+  "After a job has completed, `get_index_report` shows what was indexed, skipped and missed.";
 
 const READ_ONLY =
   "- This server is read-only and cannot index new documentation. " +

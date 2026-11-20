@@ -941,6 +941,86 @@ describe("libraries settings", () => {
   });
 });
 
+describe("pageChecks settings", () => {
+  it("defaults to the documented settings", () => {
+    expect(loadWithoutFile().pageChecks).toEqual({
+      skipThreshold: 0.2,
+      lowValueThreshold: 0.5,
+      agentTextThreshold: 0.5,
+      pageChars: 6000,
+      maxConcurrency: 16,
+      timeoutMs: 10000,
+      retryAfterMs: 30000,
+      listLimit: 200,
+      reportDir: "",
+    });
+  });
+
+  it("reads each pageChecks setting from a variable named after its path", () => {
+    const cases: Array<
+      [name: string, value: string, setting: string, expected: unknown]
+    > = [
+      ["DOCS_MCP_PAGE_CHECKS_SKIP_THRESHOLD", "0", "pageChecks.skipThreshold", 0],
+      [
+        "DOCS_MCP_PAGE_CHECKS_LOW_VALUE_THRESHOLD",
+        "0.4",
+        "pageChecks.lowValueThreshold",
+        0.4,
+      ],
+      [
+        "DOCS_MCP_PAGE_CHECKS_AGENT_TEXT_THRESHOLD",
+        "0.7",
+        "pageChecks.agentTextThreshold",
+        0.7,
+      ],
+      ["DOCS_MCP_PAGE_CHECKS_PAGE_CHARS", "500", "pageChecks.pageChars", 500],
+      ["DOCS_MCP_PAGE_CHECKS_MAX_CONCURRENCY", "64", "pageChecks.maxConcurrency", 64],
+      ["DOCS_MCP_PAGE_CHECKS_TIMEOUT_MS", "120000", "pageChecks.timeoutMs", 120000],
+      ["DOCS_MCP_PAGE_CHECKS_RETRY_AFTER_MS", "0", "pageChecks.retryAfterMs", 0],
+      ["DOCS_MCP_PAGE_CHECKS_LIST_LIMIT", "10", "pageChecks.listLimit", 10],
+      [
+        "DOCS_MCP_PAGE_CHECKS_REPORT_DIR",
+        " /data/index-reports ",
+        "pageChecks.reportDir",
+        "/data/index-reports",
+      ],
+    ];
+
+    for (const [name, value, setting, expected] of cases) {
+      vi.stubEnv(name, value);
+      expect
+        .soft(getConfigValue(loadWithoutFile(), setting), `${name}=${value}`)
+        .toEqual(expected);
+      vi.stubEnv(name, undefined);
+    }
+  });
+
+  it("fails loading on a pageChecks setting outside its range", () => {
+    const cases: Array<[name: string, value: string]> = [
+      ["DOCS_MCP_PAGE_CHECKS_SKIP_THRESHOLD", "1.1"],
+      ["DOCS_MCP_PAGE_CHECKS_SKIP_THRESHOLD", "-0.1"],
+      ["DOCS_MCP_PAGE_CHECKS_LOW_VALUE_THRESHOLD", "1.1"],
+      ["DOCS_MCP_PAGE_CHECKS_AGENT_TEXT_THRESHOLD", "-0.1"],
+      ["DOCS_MCP_PAGE_CHECKS_PAGE_CHARS", "499"],
+      ["DOCS_MCP_PAGE_CHECKS_PAGE_CHARS", "40001"],
+      ["DOCS_MCP_PAGE_CHECKS_MAX_CONCURRENCY", "0"],
+      ["DOCS_MCP_PAGE_CHECKS_MAX_CONCURRENCY", "65"],
+      ["DOCS_MCP_PAGE_CHECKS_TIMEOUT_MS", "499"],
+      ["DOCS_MCP_PAGE_CHECKS_TIMEOUT_MS", "120001"],
+      ["DOCS_MCP_PAGE_CHECKS_RETRY_AFTER_MS", "-1"],
+      ["DOCS_MCP_PAGE_CHECKS_RETRY_AFTER_MS", "3600001"],
+      ["DOCS_MCP_PAGE_CHECKS_LIST_LIMIT", "9"],
+      ["DOCS_MCP_PAGE_CHECKS_LIST_LIMIT", "5001"],
+    ];
+
+    for (const [name, value] of cases) {
+      vi.stubEnv(name, value);
+      expect.soft(() => loadWithoutFile(), `${name}=${value}`).toThrow();
+      vi.stubEnv(name, undefined);
+    }
+  });
+});
+
 describe("connections settings", () => {
   it("lets the model connections page edit by default", () => {
     expect(loadWithoutFile().connections).toEqual({ editable: true });

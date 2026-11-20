@@ -15,6 +15,15 @@ afterAll(() => {
   rmSync(fallbackStorePath, { recursive: true, force: true })
 })
 
+// Every indexing job writes an index report, by default beside the developer's
+// saved connections file. Each test file writes its reports to a throwaway
+// directory instead, removed after the file's last hook.
+const fallbackReportDir = path.join(tmpdir(), `docs-mcp-server-test-reports-${randomUUID()}`)
+process.env.DOCS_MCP_PAGE_CHECKS_REPORT_DIR = fallbackReportDir
+afterAll(() => {
+  rmSync(fallbackReportDir, { recursive: true, force: true })
+})
+
 // Globally auto-mock the logger so all tests get vi.fn() spies for logger.*
 // methods (needed for `expect(logger.x).toHaveBeenCalled(...)` assertions).
 // Runtime output is already silenced separately by `silent: 'passed-only'`

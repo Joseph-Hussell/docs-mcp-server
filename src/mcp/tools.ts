@@ -11,6 +11,7 @@ import {
   type DescribeLibraryTool,
   type ResolvingSearchTool,
 } from "../libraries";
+import { createGetIndexReportTool, type GetIndexReportTool } from "../pageChecks";
 import type { IPipeline } from "../pipeline/trpc/interfaces";
 import { AutoDetectFetcher } from "../scraper/fetcher";
 import { DocumentManagementClient } from "../store/DocumentManagementClient";
@@ -49,6 +50,8 @@ export interface McpServerTools {
   resolvingSearch: ResolvingSearchTool;
   /** The logic of `describe_library`. */
   describeLibrary: DescribeLibraryTool;
+  /** The logic of `get_index_report`. */
+  getIndexReport: GetIndexReportTool;
   listJobs: ListJobsTool;
   getJobInfo: GetJobInfoTool;
   cancelJob: CancelJobTool;
@@ -107,6 +110,7 @@ export async function initializeTools(
     librarianSearch,
     resolvingSearch,
     describeLibrary,
+    getIndexReport: createGetIndexReportTool(docService, config),
     listJobs: new ListJobsTool(pipeline),
     getJobInfo: new GetJobInfoTool(pipeline),
     cancelJob: new CancelJobTool(pipeline),

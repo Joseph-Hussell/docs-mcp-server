@@ -14,6 +14,7 @@ import {
 import { DECISION_DEFAULT_CONFIG, decisionConfigSchema } from "../decision/config";
 import { LIBRARIAN_DEFAULT_CONFIG, librarianConfigSchema } from "../librarian/config";
 import { LIBRARIES_DEFAULT_CONFIG, librariesConfigSchema } from "../libraries/config";
+import { PAGE_CHECKS_DEFAULT_CONFIG, pageChecksConfigSchema } from "../pageChecks/config";
 import {
   QUERY_EMBEDDING_DEFAULT_CONFIG,
   queryEmbeddingConfigSchema,
@@ -25,6 +26,7 @@ export const FORK_DEFAULT_CONFIG = {
   decision: DECISION_DEFAULT_CONFIG,
   librarian: LIBRARIAN_DEFAULT_CONFIG,
   libraries: LIBRARIES_DEFAULT_CONFIG,
+  pageChecks: PAGE_CHECKS_DEFAULT_CONFIG,
   queryEmbedding: QUERY_EMBEDDING_DEFAULT_CONFIG,
 };
 
@@ -34,5 +36,6 @@ export const forkConfigShape = {
   decision: decisionConfigSchema,
   librarian: librarianConfigSchema,
   libraries: librariesConfigSchema,
+  pageChecks: pageChecksConfigSchema,
   queryEmbedding: queryEmbeddingConfigSchema,
 };
