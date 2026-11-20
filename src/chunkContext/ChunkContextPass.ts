@@ -99,11 +99,11 @@ class ContextRequestTimeoutError extends Error {
 
 /**
  * The model settings of the context lines: the answer connection's model,
- * address, key, temperature and request options with the pass's own
- * `maxOutputTokens`. An Anthropic model is sent `thinking: { type: "disabled" }`
- * with its request options, since thinking would be most of the cost of
- * one-line summaries. Request options that are not a JSON object are left as
- * they are, so that creating the model reports them.
+ * address, key, temperature and request options, with the pass's own
+ * `maxOutputTokens`. The request options are used unchanged, so a model's own
+ * thinking default applies; an explicit "thinking disabled" is rejected by
+ * several current Claude models. `librarian.requestOptions` is where an
+ * operator changes thinking or effort, for answers and context lines alike.
  * @param answer The answer connection's settings.
  * @param maxOutputTokens `chunkContext.maxOutputTokens`.
  * @returns The settings to create the model with.
@@ -112,33 +112,13 @@ export function contextModelSettings(
   answer: LibrarianModelSettings,
   maxOutputTokens: number,
 ): LibrarianModelSettings {
-  const settings: LibrarianModelSettings = {
+  return {
     model: answer.model,
     baseUrl: answer.baseUrl,
     apiKey: answer.apiKey,
     temperature: answer.temperature,
     maxOutputTokens,
     requestOptions: answer.requestOptions,
-  };
-  const separator = answer.model.indexOf(":");
-  const provider = separator > 0 ? answer.model.slice(0, separator).trim() : "";
-  if (provider !== "anthropic") {
-    return settings;
-  }
-  let options: unknown = {};
-  if (answer.requestOptions.trim() !== "") {
-    try {
-      options = JSON.parse(answer.requestOptions);
-    } catch {
-      return settings;
-    }
-  }
-  if (typeof options !== "object" || options === null || Array.isArray(options)) {
-    return settings;
-  }
-  return {
-    ...settings,
-    requestOptions: JSON.stringify({ ...options, thinking: { type: "disabled" } }),
   };
 }
 

@@ -370,23 +370,15 @@ describe("contextModelSettings", () => {
     });
   });
 
-  it("turns thinking off for an Anthropic model, keeping its request options", () => {
-    const settings = contextModelSettings(
-      { ...answer, model: "anthropic:claude-haiku-5-5", requestOptions: '{"top_k":5}' },
-      4000,
-    );
+  it("passes the answer's request options through unchanged for any provider", () => {
+    for (const model of ["anthropic:claude-opus-5-5", "openai:qwen3"]) {
+      const settings = contextModelSettings(
+        { ...answer, model, requestOptions: '{"top_k":5}' },
+        4000,
+      );
 
-    expect(JSON.parse(settings.requestOptions)).toEqual({
-      top_k: 5,
-      thinking: { type: "disabled" },
-    });
-    expect(
-      JSON.parse(
-        contextModelSettings(
-          { ...answer, model: "anthropic:x", requestOptions: "" },
-          4000,
-        ).requestOptions,
-      ),
-    ).toEqual({ thinking: { type: "disabled" } });
+      expect(settings.requestOptions).toBe('{"top_k":5}');
+      expect(settings.maxOutputTokens).toBe(4000);
+    }
   });
 });

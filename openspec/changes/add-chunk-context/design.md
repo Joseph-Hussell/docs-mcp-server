@@ -30,7 +30,7 @@ Measured on 2026-11-19 with the tool `librarian/chunk_context.ts` (the prompt, w
 
 ### 1. The answer model writes the lines
 
-The pass uses the answer connection's effective settings (model, address, key, request options), with its own `maxOutputTokens` (4,000: one request carries up to 40 lines). A change on the Models page applies from the next request. An Anthropic model is sent `thinking: { type: "disabled" }` added to the request options, since thinking would be most of the cost of one-line summaries.
+The pass uses the answer connection's effective settings (model, address, key, request options), with its own `maxOutputTokens` (4,000: one request carries up to 40 lines). A change on the Models page applies from the next request. The request options pass through unchanged, so a model's own thinking default applies; an explicit "thinking disabled" is rejected by several current Claude models. `librarian.requestOptions` is where an operator changes thinking or effort, for answers and context lines alike.
 
 Alternative considered: a fourth connection kind for context. Joe configured his local model as the answer model for this purpose; one more connection is more to set up for every user and is not needed until someone wants different models for the two jobs.
 

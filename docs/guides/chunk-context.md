@@ -55,7 +55,7 @@ The model is asked for one line of at most 30 words per chunk that says what the
 
 - A reply that misses lines is sent once more; the reply with more lines is used. A chunk without a line after two replies is marked as tried (an empty `context`) and is not sent again until its page is stored anew.
 - Each part's lines are written as soon as its reply arrives: the chunks with a line are embedded again in one transaction per part. A line written for a chunk that a refresh changed in the meantime is dropped.
-- The request uses the answer connection's model, address, key and request options as the Models page has them now, with its own `chunkContext.maxOutputTokens`. An Anthropic model is sent `thinking: { type: "disabled" }`.
+- The request uses the answer connection's model, address, key and request options as the Models page has them now, with its own `chunkContext.maxOutputTokens`. The request options are sent unchanged, so a model's own thinking default applies; set thinking or effort in `librarian.requestOptions`, which covers answers and context lines alike.
 
 ## Failures and Capacity
 
