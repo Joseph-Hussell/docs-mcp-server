@@ -24,4 +24,20 @@ describe("buildDefaultInstructions", () => {
       for (const phrase of absent) expect.soft(text, mode).not.toContain(phrase);
     }
   });
+
+  // That every tool named is registered in its mode is checked on the running
+  // server's instructions in `mcpServer.test.ts`.
+  it("mentions each header name that rankingHeader writes", () => {
+    const text = buildDefaultInstructions(false);
+    for (const name of [
+      "MODE",
+      "LIBRARY",
+      "ALSO_SEARCHED",
+      "CHECKED",
+      "ANSWER_IN_SOURCES",
+      "NOTE",
+    ]) {
+      expect.soft(text, name).toContain(`\`${name}`);
+    }
+  });
 });

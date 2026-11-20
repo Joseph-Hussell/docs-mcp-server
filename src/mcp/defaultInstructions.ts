@@ -4,6 +4,8 @@
  * together. Every tool named here must be registered in the matching mode.
  */
 
+import { forkInstructionLines } from "../fork/instructions"; // Fork
+
 const INTRO =
   "This server searches up-to-date documentation for libraries and packages. " +
   "When a question depends on a library's API or behavior, search here before answering from memory.";
@@ -34,5 +36,12 @@ const READ_ONLY =
  * @returns The instructions text.
  */
 export function buildDefaultInstructions(readOnly: boolean): string {
-  return [INTRO, "", SEARCH, DISCOVER, readOnly ? READ_ONLY : INDEX].join("\n");
+  return [
+    INTRO,
+    "",
+    SEARCH,
+    DISCOVER,
+    readOnly ? READ_ONLY : INDEX,
+    ...forkInstructionLines(readOnly), // Fork: how to ask and read responses
+  ].join("\n");
 }
