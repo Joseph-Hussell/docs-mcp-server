@@ -38,6 +38,12 @@ export interface RankingReport {
 export interface RankedSearchOptions extends SearchToolOptions {
   /** `auto` (default) ranks when a decision model is configured; `off` never does. */
   ranking?: "auto" | "off";
+  /**
+   * Other libraries to search for the pool when the decision model ranks, at
+   * their newest versions. Ignored on every other path, so results in search
+   * order never mix libraries. Never passed on to `SearchTool`.
+   */
+  alsoSearch?: string[];
 }
 
 /** Results of a ranked search. */
@@ -49,6 +55,11 @@ export interface RankedSearchResult extends SearchToolResult {
   report?: RankingReport;
   /** Set when the search fell back to keyword results: the note text. */
   retrievalNote?: string;
+  /**
+   * The other libraries whose results were in the ranked pool: those of
+   * `alsoSearch` searched without an error. Absent when there are none.
+   */
+  alsoSearched?: string[];
 }
 
 /** Settings of the wrapper; see the `decision` configuration section. */
@@ -129,10 +140,12 @@ export class RankedSearchTool {
 
   /**
    * Searches and, when a decision model is configured and `ranking` is not `off`,
-   * re-orders the results with it.
-   * @param options The search options and `ranking`.
-   * @returns At most `limit` results, the stage's report when it ran, and the
-   *   retrieval note when the search fell back to keyword results.
+   * re-orders the results with it, together with the results of the libraries
+   * in `alsoSearch`.
+   * @param options The search options, `ranking` and `alsoSearch`.
+   * @returns At most `limit` results, the stage's report when it ran, the
+   *   retrieval note when the search fell back to keyword results, and the
+   *   other libraries searched for the pool.
    * @throws Whatever `SearchTool.execute` throws.
    */
   async execute(options: RankedSearchOptions): Promise<RankedSearchResult> {
@@ -146,7 +159,7 @@ export class RankedSearchTool {
 
   /** The search and the decision stage, run inside the retrieval scope of `execute`. */
   private async searchAndRank(options: RankedSearchOptions): Promise<RankedSearchResult> {
-    const { ranking = "auto", ...searchOptions } = options;
+    const { ranking = "auto", alsoSearch = [], ...searchOptions } = options;
     const stage = this.getStage();
     // An invalid limit goes to SearchTool as given, so the caller gets its error.
     if (stage === null || ranking === "off" || !isValidLimit(searchOptions.limit)) {
@@ -170,13 +183,27 @@ export class RankedSearchTool {
     }
 
     const limit = searchOptions.limit ?? DEFAULT_LIMIT;
-    const pool = await this.search.execute({
-      ...searchOptions,
-      limit: Math.max(limit, settings.poolSize),
-    });
+    const poolLimit = Math.max(limit, settings.poolSize);
+    const [primary, siblings] = await Promise.all([
+      this.search.execute({ ...searchOptions, limit: poolLimit }),
+      Promise.all(
+        alsoSearch.map((library) =>
+          this.searchSibling(library, searchOptions.query, poolLimit),
+        ),
+      ),
+    ]);
+    const searched = siblings.filter(
+      (sibling): sibling is NonNullable<typeof sibling> => sibling !== null,
+    );
+    const pool = {
+      ...primary,
+      results: [...primary.results, ...searched.flatMap((sibling) => sibling.results)],
+    };
     if (pool.results.length === 0) {
-      return pool;
+      return primary;
     }
+    const alsoSearched =
+      searched.length > 0 ? { alsoSearched: searched.map((s) => s.library) } : {};
 
     const started = Date.now();
     try {
@@ -200,6 +227,7 @@ export class RankedSearchTool {
           verdict,
           answerProbability: outcome.answerProbability,
         },
+        ...alsoSearched,
       };
     } catch (error) {
       const reason = describeFailure(error);
@@ -214,7 +242,26 @@ export class RankedSearchTool {
         ...pool,
         results: pool.results.slice(0, limit),
         report: searchOrder(reason),
+        ...alsoSearched,
       };
+    }
+  }
+
+  /**
+   * Searches another library of the family at its newest version. A failure is
+   * logged and gives `null`, so it never fails the search.
+   */
+  private async searchSibling(
+    library: string,
+    query: string,
+    limit: number,
+  ): Promise<{ library: string; results: SearchToolResult["results"] } | null> {
+    try {
+      const { results } = await this.search.execute({ library, query, limit });
+      return { library, results };
+    } catch (error) {
+      logger.debug(`Search of the sibling library ${library} failed: ${String(error)}`);
+      return null;
     }
   }
 

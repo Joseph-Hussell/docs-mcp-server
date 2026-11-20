@@ -20,6 +20,10 @@ import type { DecisionClient } from "../decision/types";
 import type { LibrarianAnswerer } from "../librarian/LibrarianAnswerer";
 import { type AnswerStage, LibrarianSearchTool } from "../librarian/LibrarianSearchTool";
 import { type LibrarianAnswer, LibrarianUnavailableError } from "../librarian/types";
+import type { LibrariesSettings } from "../libraries/config";
+import type { LibraryDirectory, LibraryInfo } from "../libraries/LibraryDirectory";
+import { LibraryResolver } from "../libraries/LibraryResolver";
+import { ResolvingSearchTool } from "../libraries/ResolvingSearchTool";
 import { recordKeywordFallback } from "../queryEmbedding";
 import { VersionAlreadyExistsError } from "../store/errors";
 import { telemetry } from "../telemetry";
@@ -77,6 +81,16 @@ const mockTools = {
       nextChunk: null,
     })),
   },
+  describeLibrary: {
+    execute: vi.fn(async () => ({
+      library: "Neon",
+      description: "",
+      descriptionSource: "none",
+      family: null,
+      familySource: "none",
+      siblings: [],
+    })),
+  },
 } as unknown as McpServerTools;
 
 const rankedSearchSettings: RankedSearchSettings = {
@@ -86,10 +100,61 @@ const rankedSearchSettings: RankedSearchSettings = {
   retryAfterMs: 30_000,
 };
 
-// search_docs calls the answer wrapper around the ranking wrapper; without an
-// answer or decision model both pass every call through to `search`.
+const librariesSettings: LibrariesSettings = {
+  confidenceThreshold: 0.8,
+  optionsPerQuestion: 100,
+  familyLimit: 3,
+  candidateLimit: 8,
+  timeoutMs: 5000,
+  catalogFile: "",
+};
+
+/** An indexed library for the fake directory. */
+function libraryInfo(
+  name: string,
+  description = "",
+  siblings: string[] = [],
+): LibraryInfo {
+  return {
+    name,
+    description,
+    descriptionSource: description === "" ? "none" : "root page title",
+    familyLabel: null,
+    familySource: siblings.length > 0 ? "rule" : "none",
+    siblings,
+  };
+}
+
+/**
+ * The library-resolving wrapper around `librarianSearch`, over a directory
+ * holding `libraries` and the decision stage `getStage` returns.
+ */
+function resolvingOver(
+  librarianSearch: LibrarianSearchTool,
+  getStage: () => DecisionStage | null = () => null,
+  libraries: LibraryInfo[] = [],
+): ResolvingSearchTool {
+  const directory = {
+    list: async () => libraries,
+    find: async (name: string) =>
+      libraries.find((info) => info.name.toLowerCase() === name.toLowerCase()) ?? null,
+  } as unknown as LibraryDirectory;
+  const resolver = new LibraryResolver(directory, getStage, librariesSettings);
+  return new ResolvingSearchTool(
+    librarianSearch,
+    directory,
+    resolver,
+    getStage,
+    librariesSettings,
+  );
+}
+
+// search_docs calls the library-resolving wrapper around the answer wrapper
+// around the ranking wrapper; without an answer or decision model all of them
+// pass a call that names a library through to `search`.
 mockTools.rankedSearch = new RankedSearchTool(mockTools.search, () => null);
 mockTools.librarianSearch = new LibrarianSearchTool(mockTools.rankedSearch, () => null);
+mockTools.resolvingSearch = resolvingOver(mockTools.librarianSearch);
 
 /** Creates a server the way the entry points do: through the factory, with instructions resolved from the config. */
 function createServer(config: AppConfig): McpServer {
@@ -377,10 +442,12 @@ describe("search_docs ranking", () => {
             settings: rankedSearchSettings,
           };
     const rankedSearch = new RankedSearchTool(mockTools.search, () => stage);
+    const librarianSearch = new LibrarianSearchTool(rankedSearch, () => null);
     const tools = {
       ...mockTools,
       rankedSearch,
-      librarianSearch: new LibrarianSearchTool(rankedSearch, () => null),
+      librarianSearch,
+      resolvingSearch: resolvingOver(librarianSearch, () => stage),
     } as McpServerTools;
     const client = await connectClient(createMcpServerFactory(tools, mockConfig)());
     const result = await client.callTool({ name: "search_docs", arguments: args });
@@ -534,10 +601,12 @@ describe("search_docs answers", () => {
             settings: rankedSearchSettings,
           };
     const rankedSearch = new RankedSearchTool(mockTools.search, () => stage);
+    const librarianSearch = new LibrarianSearchTool(rankedSearch, () => answerStage);
     const tools = {
       ...mockTools,
       rankedSearch,
-      librarianSearch: new LibrarianSearchTool(rankedSearch, () => answerStage),
+      librarianSearch,
+      resolvingSearch: resolvingOver(librarianSearch, () => stage),
     } as McpServerTools;
     vi.mocked(mockTools.search.execute).mockImplementationOnce(async () => {
       if (keywordFallback !== undefined) {
@@ -622,6 +691,222 @@ describe("search_docs answers", () => {
   });
 });
 
+describe("search_docs library resolution", () => {
+  const separator = "-".repeat(60);
+  const indexed = [
+    libraryInfo("neon", "Neon Docs"),
+    libraryInfo("supabase", "", ["supabase-js"]),
+    libraryInfo("supabase-js"),
+  ];
+
+  /**
+   * Calls search_docs with the indexed libraries above and, when `pick` is
+   * given, a decision model that chooses the option named `pick.name` (or
+   * none) with `probability` and ranks by reversing the results.
+   */
+  async function searchWith(
+    args: Record<string, unknown>,
+    pick?: { name: string; probability: number },
+  ) {
+    const decide = async (
+      _state: unknown,
+      questions: Record<string, { options: Record<string, string> }>,
+    ) => {
+      const { options } = questions.library;
+      const key =
+        Object.keys(options).find((k) => options[k].split(":")[0] === pick?.name) ??
+        "none";
+      return {
+        library: {
+          type: "choice",
+          choice: key,
+          probabilities: { [key]: pick?.probability ?? 0 },
+        },
+      };
+    };
+    const stage: DecisionStage | null =
+      pick === undefined
+        ? null
+        : {
+            client: { decide: vi.fn(decide) } as unknown as DecisionClient,
+            ranker: {
+              rank: vi.fn(async (_query: string, candidates: unknown[]) => ({
+                ordered: [...candidates].reverse(),
+                answerProbability: 0.93,
+              })),
+            } as unknown as DecisionRanker,
+            settings: rankedSearchSettings,
+          };
+    const rankedSearch = new RankedSearchTool(mockTools.search, () => stage);
+    const librarianSearch = new LibrarianSearchTool(rankedSearch, () => null);
+    const tools = {
+      ...mockTools,
+      resolvingSearch: resolvingOver(librarianSearch, () => stage, indexed),
+    } as McpServerTools;
+    const client = await connectClient(createMcpServerFactory(tools, mockConfig)());
+    const result = await client.callTool({ name: "search_docs", arguments: args });
+    const text = (result.content as Array<{ text: string }>)
+      .map((part) => part.text)
+      .join("\n");
+    return { text, isError: result.isError };
+  }
+
+  it("lists the indexed libraries instead of searching without a decision model", async () => {
+    const { text } = await searchWith({ query: "neon branches" });
+
+    expect(text).toBe(
+      "MODE: no-library\n" +
+        "NOTE: No library was chosen: no library was named.\n\n" +
+        "Call search_docs again with `library` set to one of the indexed libraries. Closest:\n" +
+        "- neon: Neon Docs\n" +
+        "- supabase\n" +
+        "- supabase-js",
+    );
+    expect(mockTools.search.execute).not.toHaveBeenCalled();
+  });
+
+  it("names the chosen library and its probability in the header", async () => {
+    vi.mocked(mockTools.search.execute).mockImplementationOnce(async (options) => ({
+      results: [
+        {
+          url: `https://docs.example.com/${options.library}/a`,
+          content: "a",
+          score: 0.9,
+        },
+        {
+          url: `https://docs.example.com/${options.library}/b`,
+          content: "b",
+          score: 0.8,
+        },
+      ],
+    }));
+
+    const { text } = await searchWith(
+      { query: "create a branch with the Neon CLI", limit: 1 },
+      { name: "neon", probability: 0.97 },
+    );
+
+    expect(text).toBe(
+      "MODE: ranked\n" +
+        "LIBRARY: neon (chosen from the question, 0.97)\n" +
+        "ANSWER_IN_SOURCES: yes (0.93)\n" +
+        `\n${separator}\nResult 1: https://docs.example.com/neon/b\n\nb\n`,
+    );
+  });
+
+  it("names the other libraries of the family searched for a named library", async () => {
+    const bySearchedLibrary = async (options: { library: string }) => ({
+      results: [
+        { url: `https://docs.example.com/${options.library}`, content: "x", score: 0.9 },
+      ],
+    });
+    vi.mocked(mockTools.search.execute)
+      .mockImplementationOnce(bySearchedLibrary)
+      .mockImplementationOnce(bySearchedLibrary);
+
+    const { text } = await searchWith(
+      { library: "supabase", query: "sign in", limit: 1 },
+      { name: "none", probability: 0 },
+    );
+
+    expect(text).toBe(
+      "MODE: ranked\n" +
+        "ALSO_SEARCHED: supabase-js\n" +
+        "ANSWER_IN_SOURCES: yes (0.93)\n" +
+        `\n${separator}\nResult 1: https://docs.example.com/supabase-js\n\nx\n`,
+    );
+  });
+
+  it("names the chosen library in the no-results line", async () => {
+    vi.mocked(mockTools.search.execute).mockResolvedValueOnce({ results: [] });
+
+    const { text } = await searchWith(
+      { query: "branches" },
+      { name: "neon", probability: 0.9 },
+    );
+
+    expect(text).toBe(
+      "MODE: search-order\n" +
+        "LIBRARY: neon (chosen from the question, 0.90)\n" +
+        "No results found for 'branches' in neon. Try to use a different or more general query.",
+    );
+  });
+
+  it("says that the question is about a library that is not indexed, without searching", async () => {
+    const { text } = await searchWith(
+      { query: "useEffect cleanup function in React" },
+      { name: "react", probability: 0.99 },
+    );
+
+    expect(text).toBe(
+      "MODE: no-library\n" +
+        "NOTE: No library was chosen: the question appears to be about react, which is not indexed.\n\n" +
+        "Call search_docs again with `library` set to one of the indexed libraries. Closest:\n" +
+        "- neon: Neon Docs\n" +
+        "- supabase\n" +
+        "- supabase-js",
+    );
+    expect(mockTools.search.execute).not.toHaveBeenCalled();
+  });
+
+  it("returns an error naming both inputs for a version without a library", async () => {
+    const { text, isError } = await searchWith({ version: "1.x", query: "branches" });
+
+    expect(isError).toBe(true);
+    expect(text).toContain("`version` needs `library`");
+  });
+});
+
+describe("describe_library", () => {
+  it("formats the description, the family and the libraries searched together", async () => {
+    vi.mocked(mockTools.describeLibrary.execute).mockResolvedValueOnce({
+      library: "supabase",
+      description: "Supabase Docs",
+      descriptionSource: "root page title",
+      family: null,
+      familySource: "rule",
+      siblings: ["supabase-js", "supabase-py"],
+    });
+
+    const text = await callTool("describe_library", {
+      library: "Supabase",
+      family: "",
+    });
+
+    expect(mockTools.describeLibrary.execute).toHaveBeenCalledWith({
+      library: "Supabase",
+      description: undefined,
+      family: "",
+    });
+    expect(text).toBe(
+      "Library: supabase\n" +
+        "Description: Supabase Docs (root page title)\n" +
+        "Family: by rule (same site and same first word of the name)\n" +
+        "Searched together with: supabase-js, supabase-py",
+    );
+  });
+
+  it("says what is missing and what was set here", async () => {
+    vi.mocked(mockTools.describeLibrary.execute).mockResolvedValueOnce({
+      library: "neon",
+      description: "",
+      descriptionSource: "none",
+      family: "postgres",
+      familySource: "set",
+      siblings: [],
+    });
+
+    const text = await callTool("describe_library", { library: "neon" });
+
+    expect(text).toBe(
+      "Library: neon\n" +
+        "Description: (none)\n" +
+        "Family: postgres (set here)\n" +
+        "Searched together with: (nothing)",
+    );
+  });
+});
+
 describe("MCP versions resource", () => {
   it("finds a library by its name, ignoring case and percent-encoding", async () => {
     vi.mocked(mockTools.listLibraries.execute).mockResolvedValue({
@@ -702,6 +987,7 @@ describe("MCP tool advertisement over protocol 2026-07-28", () => {
 
     expect(tools.map((tool) => tool.name).sort()).toEqual([
       "cancel_job",
+      "describe_library",
       "fetch_url",
       "find_version",
       "get_job_info",
@@ -754,6 +1040,14 @@ describe("MCP tool advertisement over protocol 2026-07-28", () => {
     for (const [name, property] of Object.entries(search?.inputSchema.properties ?? {})) {
       expect((property as { description?: string }).description, name).toBeTruthy();
     }
+  });
+
+  it("advertises library as optional in search_docs", async () => {
+    const tools = await listToolsOverTheWire(mockConfig);
+    const search = tools.find((tool) => tool.name === "search_docs");
+
+    expect(search?.inputSchema.required ?? []).not.toContain("library");
+    expect(search?.inputSchema.required ?? []).toContain("query");
   });
 });
 

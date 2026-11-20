@@ -483,6 +483,19 @@ Settings for the optional answer stage of the `search_docs` MCP tool, which has 
 | `timeoutMs` | `60000` | Deadline for the stage (ms). When it passes, the results come back with a note. |
 | `retryAfterMs` | `30000` | After the model was unreachable or missed the deadline, the stage is skipped for this long (ms) and then tried again. |
 
+### Libraries (`libraries`)
+
+Settings for choosing the library of a `search_docs` query that names none, and for searching the libraries of one family together. [Library Resolution](../guides/library-resolution.md) explains both. Choosing a library and searching a family need a decision model (`decision.baseUrl`).
+
+| Option | Default | Description |
+|:-------|:--------|:------------|
+| `confidenceThreshold` | `0.8` | Probability, from 0 to 1, at or above which the indexed library the decision model picks is searched. Below it, the response lists the libraries that may fit instead of searching. A well-known library that is not indexed, picked at or above it, gets a response saying so. |
+| `optionsPerQuestion` | `100` | Indexed libraries offered to the decision model in one question beside the reference names, from 2 to 200. With more libraries, the choice runs in rounds. |
+| `familyLimit` | `3` | Libraries searched together, from 1 to 10: the searched one and up to `familyLimit - 1` siblings in name order. `1` searches no siblings. |
+| `candidateLimit` | `8` | Libraries listed when no library is chosen, from 1 to 50. |
+| `timeoutMs` | `5000` | Deadline for choosing the library (ms), a positive integer. When it passes, the response lists the libraries that may fit. |
+| `catalogFile` | `""` | Path of the file that keeps the descriptions and families set with `describe_library`. Empty puts `library-catalog.json` in the directory of the saved model connections file. |
+
 ### Model Connections (`connections`)
 
 | Option | Default | Description |

@@ -118,6 +118,42 @@ describe("rankingHeader", () => {
     ).toBe("MODE: search-order\nNOTE: Keyword search only: down.\n");
   });
 
+  it("puts the library lines after the mode line and before the verdict line", () => {
+    expect(
+      rankingHeader(
+        { mode: "ranked", verdict: "no", answerProbability: 0.07 },
+        {
+          library: { name: "neon", probability: 0.974 },
+          alsoSearched: ["neon-serverless", "neon-cli"],
+          retrievalNote: "Keyword search only: down.",
+        },
+      ),
+    ).toBe(
+      "MODE: ranked\n" +
+        "LIBRARY: neon (chosen from the question, 0.97)\n" +
+        "ALSO_SEARCHED: neon-serverless, neon-cli\n" +
+        "ANSWER_IN_SOURCES: no (0.07)\n" +
+        "NOTE: These are the closest matches; they probably do not answer the question.\n" +
+        "NOTE: Keyword search only: down.\n",
+    );
+  });
+
+  it("states search order and the chosen library when that is all there is", () => {
+    expect(
+      rankingHeader(undefined, { library: { name: "neon", probability: 0.9 } }),
+    ).toBe("MODE: search-order\nLIBRARY: neon (chosen from the question, 0.90)\n");
+  });
+
+  it("leaves out the library lines without a chosen library or other libraries", () => {
+    expect(
+      rankingHeader(
+        { mode: "ranked", verdict: "yes", answerProbability: 0.9 },
+        { alsoSearched: [] },
+      ),
+    ).toBe("MODE: ranked\nANSWER_IN_SOURCES: yes (0.90)\n");
+    expect(rankingHeader(undefined, { alsoSearched: [] })).toBe("");
+  });
+
   it("puts the decision stage's note before the answer note", () => {
     expect(
       rankingHeader(

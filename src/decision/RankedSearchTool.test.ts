@@ -387,6 +387,142 @@ describe("RankedSearchTool", () => {
     expect(result).not.toHaveProperty("retrievalNote");
   });
 
+  describe("alsoSearch", () => {
+    /** A search whose results name their library: `<library>-1`, `<library>-2`, … */
+    function librarySearch(available: Record<string, number>, failing: string[] = []) {
+      const execute = vi.fn(async (options: SearchToolOptions) => {
+        if (failing.includes(options.library)) {
+          throw new LibraryNotFoundInStoreError(options.library, []);
+        }
+        const count = Math.min(options.limit ?? 5, available[options.library] ?? 0);
+        return {
+          results: Array.from({ length: count }, (_, i) => ({
+            url: `https://docs.example.com/${options.library}/${i + 1}`,
+            content: `${options.library}-${i + 1}`,
+            score: 1 - i / 100,
+          })),
+        };
+      });
+      return { tool: { execute } as unknown as SearchTool, execute };
+    }
+
+    it("ranks the sibling results with the primary ones and can return them first", async () => {
+      const search = librarySearch({ supabase: 2, "supabase-js": 2 });
+      const { ranker, rank } = fakeRanker();
+      const tool = new RankedSearchTool(search.tool, () => stageOf(ranker));
+
+      const result = await tool.execute({
+        library: "supabase",
+        query: "sign in",
+        limit: 3,
+        alsoSearch: ["supabase-js"],
+      });
+
+      expect(urls(rank.mock.calls[0][1])).toEqual([
+        "supabase-1",
+        "supabase-2",
+        "supabase-js-1",
+        "supabase-js-2",
+      ]);
+      expect(urls(result.results)).toEqual([
+        "supabase-js-2",
+        "supabase-js-1",
+        "supabase-2",
+      ]);
+      expect(result.alsoSearched).toEqual(["supabase-js"]);
+    });
+
+    it("never passes alsoSearch or the version to SearchTool", async () => {
+      const search = librarySearch({ supabase: 2, "supabase-js": 2 });
+      const tool = new RankedSearchTool(search.tool, () => stageOf(fakeRanker().ranker));
+
+      await tool.execute({
+        library: "supabase",
+        version: "2.x",
+        query: "sign in",
+        exactMatch: false,
+        alsoSearch: ["supabase-js"],
+      });
+
+      expect(search.execute.mock.calls.map(([options]) => options)).toEqual([
+        {
+          library: "supabase",
+          version: "2.x",
+          query: "sign in",
+          exactMatch: false,
+          limit: 50,
+        },
+        { library: "supabase-js", query: "sign in", limit: 50 },
+      ]);
+    });
+
+    it("searches only the named library with no stage, ranking off, or while paused", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const options = {
+        library: "supabase",
+        query: "sign in",
+        alsoSearch: ["supabase-js"],
+      };
+      const paused = stageOf(failingRanker(new DecisionUnavailableError("down")).ranker);
+      const cases: Array<
+        [label: string, stage: DecisionStage | null, ranking: "auto" | "off"]
+      > = [
+        ["no stage", null, "auto"],
+        ["ranking off", stageOf(fakeRanker().ranker), "off"],
+        ["paused", paused, "auto"],
+      ];
+
+      for (const [label, stage, ranking] of cases) {
+        const search = librarySearch({ supabase: 2, "supabase-js": 2 });
+        const tool = new RankedSearchTool(search.tool, () => stage);
+        if (label === "paused") {
+          // The first search fails and pauses the stage.
+          await tool.execute({ library: "supabase", query: "sign in" });
+          search.execute.mockClear();
+        }
+
+        const result = await tool.execute({ ...options, ranking });
+
+        const searched = search.execute.mock.calls.map(([o]) => o.library);
+        expect.soft(searched, label).toEqual(["supabase"]);
+        expect.soft(result.alsoSearched, label).toBeUndefined();
+      }
+    });
+
+    it("skips a sibling search that throws and does not list it", async () => {
+      const search = librarySearch({ supabase: 2, "supabase-js": 2, "supabase-py": 2 }, [
+        "supabase-py",
+      ]);
+      const tool = new RankedSearchTool(search.tool, () => stageOf(fakeRanker().ranker));
+
+      const result = await tool.execute({
+        library: "supabase",
+        query: "sign in",
+        alsoSearch: ["supabase-py", "supabase-js"],
+      });
+
+      expect(result.report?.mode).toBe("ranked");
+      expect(result.alsoSearched).toEqual(["supabase-js"]);
+      expect(urls(result.results)).not.toContain("supabase-py-1");
+    });
+
+    it("ranks the sibling results when the named library has none", async () => {
+      const search = librarySearch({ supabase: 0, "supabase-js": 2 });
+      const { ranker, rank } = fakeRanker();
+      const tool = new RankedSearchTool(search.tool, () => stageOf(ranker));
+
+      const result = await tool.execute({
+        library: "supabase",
+        query: "sign in",
+        alsoSearch: ["supabase-js"],
+      });
+
+      expect(rank).toHaveBeenCalledOnce();
+      expect(urls(result.results)).toEqual(["supabase-js-2", "supabase-js-1"]);
+      expect(result.alsoSearched).toEqual(["supabase-js"]);
+    });
+  });
+
   it("returns the results when the outcome listener throws", async () => {
     const stage = stageOf(fakeRanker().ranker);
     const tool = new RankedSearchTool(

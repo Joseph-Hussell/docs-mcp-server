@@ -1,6 +1,6 @@
 /**
  * The header lines of a `search_docs` response produced by the keyword
- * fallback and the decision and answer stages. The text is contract: callers read it, so it is written here
+ * fallback, library resolution and the decision and answer stages. The text is contract: callers read it, so it is written here
  * and nowhere else.
  */
 import type { RankingReport } from "./RankedSearchTool";
@@ -17,24 +17,39 @@ export interface AnswerHeaderState {
   note?: string;
   /** Printed before the decision and answer notes. */
   retrievalNote?: string;
+  /** The library the server chose from the question, and the probability of the pick. */
+  library?: { name: string; probability: number };
+  /** The other libraries of the family searched for the ranked pool. */
+  alsoSearched?: string[];
 }
 
 /**
- * Formats the header: the mode line, the `ANSWER_IN_SOURCES:` line when the
- * decision model ranked the results, then the notes in pipeline order: the
- * retrieval note, the decision stage's, the answer stage's. Each line ends with
- * a newline.
+ * Formats the header: the mode line, the `LIBRARY:` line when the server chose
+ * the library, the `ALSO_SEARCHED:` line when other libraries of the family
+ * were searched, the `ANSWER_IN_SOURCES:` line when the decision model ranked
+ * the results, then the notes in pipeline order: the retrieval note, the
+ * decision stage's, the answer stage's. Each line ends with a newline.
  * @param report The report of the decision stage, if it ran.
- * @param answerState What the answer stage did, and the retrieval note when the
- *   search fell back to keyword results; omitted when there is neither.
- * @returns The header, or an empty string when there is no report, no answer and no note.
+ * @param answerState What the answer stage did, the retrieval note when the
+ *   search fell back to keyword results, the chosen library and the other
+ *   libraries searched; omitted when there is none of these.
+ * @returns The header, or an empty string when there is no report, no answer,
+ *   no note, no chosen library and no other library searched.
  */
 export function rankingHeader(
   report: RankingReport | undefined,
   answerState: AnswerHeaderState = {},
 ): string {
-  const { answered = false, note, retrievalNote } = answerState;
-  if (!report && !answered && !note && !retrievalNote) {
+  const { answered = false, note, retrievalNote, library } = answerState;
+  const alsoSearched = answerState.alsoSearched ?? [];
+  if (
+    !report &&
+    !answered &&
+    !note &&
+    !retrievalNote &&
+    !library &&
+    alsoSearched.length === 0
+  ) {
     return "";
   }
   const lines: string[] = [];
@@ -44,6 +59,14 @@ export function rankingHeader(
     lines.push(`MODE: ${report.mode}`);
   } else {
     lines.push("MODE: search-order");
+  }
+  if (library) {
+    lines.push(
+      `LIBRARY: ${library.name} (chosen from the question, ${library.probability.toFixed(2)})`,
+    );
+  }
+  if (alsoSearched.length > 0) {
+    lines.push(`ALSO_SEARCHED: ${alsoSearched.join(", ")}`);
   }
   if (report?.mode === "ranked") {
     const verdict = report.verdict ?? "no";

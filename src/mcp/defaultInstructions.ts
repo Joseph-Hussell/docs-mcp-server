@@ -10,7 +10,9 @@ const INTRO =
 
 const SEARCH =
   "- `search_docs` searches one library. Pass `version` when the project uses a specific version; " +
-  "without it, the newest indexed version is searched when there is one.";
+  "without it, the newest indexed version is searched when there is one. " +
+  "Without `library`, the server picks the library from the query when it is sure, " +
+  "and otherwise lists the indexed libraries that may fit.";
 
 const DISCOVER =
   "- Library names must match an indexed library. If a search cannot find the library, " +

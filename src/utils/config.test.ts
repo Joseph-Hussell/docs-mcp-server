@@ -872,6 +872,75 @@ describe("queryEmbedding settings", () => {
   });
 });
 
+describe("libraries settings", () => {
+  it("defaults to the documented settings", () => {
+    expect(loadWithoutFile().libraries).toEqual({
+      confidenceThreshold: 0.8,
+      optionsPerQuestion: 100,
+      familyLimit: 3,
+      candidateLimit: 8,
+      timeoutMs: 5000,
+      catalogFile: "",
+    });
+  });
+
+  it("reads each libraries setting from a variable named after its path", () => {
+    const cases: Array<
+      [name: string, value: string, setting: string, expected: unknown]
+    > = [
+      [
+        "DOCS_MCP_LIBRARIES_CONFIDENCE_THRESHOLD",
+        "0.9",
+        "libraries.confidenceThreshold",
+        0.9,
+      ],
+      [
+        "DOCS_MCP_LIBRARIES_OPTIONS_PER_QUESTION",
+        "200",
+        "libraries.optionsPerQuestion",
+        200,
+      ],
+      ["DOCS_MCP_LIBRARIES_FAMILY_LIMIT", "1", "libraries.familyLimit", 1],
+      ["DOCS_MCP_LIBRARIES_CANDIDATE_LIMIT", "20", "libraries.candidateLimit", 20],
+      ["DOCS_MCP_LIBRARIES_TIMEOUT_MS", "2500", "libraries.timeoutMs", 2500],
+      [
+        "DOCS_MCP_LIBRARIES_CATALOG_FILE",
+        " /data/library-catalog.json ",
+        "libraries.catalogFile",
+        "/data/library-catalog.json",
+      ],
+    ];
+
+    for (const [name, value, setting, expected] of cases) {
+      vi.stubEnv(name, value);
+      expect
+        .soft(getConfigValue(loadWithoutFile(), setting), `${name}=${value}`)
+        .toEqual(expected);
+      vi.stubEnv(name, undefined);
+    }
+  });
+
+  it("fails loading on a libraries setting outside its range", () => {
+    const cases: Array<[name: string, value: string]> = [
+      ["DOCS_MCP_LIBRARIES_CONFIDENCE_THRESHOLD", "1.1"],
+      ["DOCS_MCP_LIBRARIES_CONFIDENCE_THRESHOLD", "-0.1"],
+      ["DOCS_MCP_LIBRARIES_OPTIONS_PER_QUESTION", "1"],
+      ["DOCS_MCP_LIBRARIES_OPTIONS_PER_QUESTION", "201"],
+      ["DOCS_MCP_LIBRARIES_FAMILY_LIMIT", "0"],
+      ["DOCS_MCP_LIBRARIES_FAMILY_LIMIT", "11"],
+      ["DOCS_MCP_LIBRARIES_CANDIDATE_LIMIT", "0"],
+      ["DOCS_MCP_LIBRARIES_CANDIDATE_LIMIT", "51"],
+      ["DOCS_MCP_LIBRARIES_TIMEOUT_MS", "0"],
+    ];
+
+    for (const [name, value] of cases) {
+      vi.stubEnv(name, value);
+      expect.soft(() => loadWithoutFile(), `${name}=${value}`).toThrow();
+      vi.stubEnv(name, undefined);
+    }
+  });
+});
+
 describe("connections settings", () => {
   it("lets the model connections page edit by default", () => {
     expect(loadWithoutFile().connections).toEqual({ editable: true });

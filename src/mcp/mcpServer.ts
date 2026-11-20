@@ -3,6 +3,7 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { rankingHeader } from "../decision/rankingHeader";
 import { serializeAnswer } from "../librarian/answerFormat";
+import { noLibraryResponse } from "../libraries/noLibraryResponse";
 import { PipelineJobStatus } from "../pipeline/types";
 import { libraryNamesMatch } from "../store/types";
 import {
@@ -187,7 +188,13 @@ function createToolInputSchemas(config: AppConfig) {
         .describe("Library version (optional, refreshes latest if omitted)."),
     }),
     searchDocs: z.object({
-      library: z.string().trim().describe("Library name."),
+      library: z
+        .string()
+        .trim()
+        .optional()
+        .describe(
+          "Library name. Leave it out to let the server choose the library from the query.",
+        ),
       version: z
         .string()
         .trim()
@@ -298,6 +305,21 @@ function createToolInputSchemas(config: AppConfig) {
         .trim()
         .optional()
         .describe("Library version (optional, removes latest if omitted)."),
+    }),
+    describeLibrary: z.object({
+      library: z.string().trim().describe("Library name."),
+      description: z
+        .string()
+        .optional()
+        .describe(
+          "One-line description to set, at most 300 characters. An empty string removes the description that was set.",
+        ),
+      family: z
+        .string()
+        .optional()
+        .describe(
+          "Family label to set, at most 60 characters; libraries with the same label are searched together. An empty string removes the label that was set.",
+        ),
     }),
     fetchUrl: z.object({
       url: z.string().url().describe("URL to fetch and convert to Markdown."),
@@ -498,7 +520,8 @@ function createMcpServerInstance(
         '- {library: "react", query: "hooks lifecycle"} -> matches latest version of React\n' +
         '- {library: "react", version: "18.0.0", query: "hooks lifecycle"} -> matches React 18.0.0 or earlier\n' +
         '- {library: "typescript", version: "5.x", query: "ReturnType example"} -> any TypeScript 5.x.x version\n' +
-        '- {library: "typescript", version: "5.2.x", query: "ReturnType example"} -> any TypeScript 5.2.x version',
+        '- {library: "typescript", version: "5.2.x", query: "ReturnType example"} -> any TypeScript 5.2.x version\n\n' +
+        "Without 'library' the server picks the library from the query when it is sure, and otherwise lists the indexed libraries that may fit.",
       inputSchema: schemas.searchDocs,
       annotations: {
         title: "Search Library Documentation",
@@ -518,7 +541,7 @@ function createMcpServerInstance(
       });
 
       try {
-        const result = await tools.librarianSearch.execute({
+        const result = await tools.resolvingSearch.execute({
           library,
           version,
           query,
@@ -527,11 +550,22 @@ function createMcpServerInstance(
           format,
           exactMatch: false, // Always false for MCP interface
         });
+        if (result.kind === "no-library") {
+          return createResponse(noLibraryResponse(result.reason, result.candidates));
+        }
+        // The LIBRARY and ALSO_SEARCHED header lines, when there are any.
+        const libraryLines = {
+          library:
+            result.chosenProbability === undefined
+              ? undefined
+              : { name: result.library, probability: result.chosenProbability },
+          alsoSearched: result.alsoSearched,
+        };
 
         if (result.answer) {
           // A blank line separates the header from the answer, as from result blocks.
           return createResponse(
-            `${rankingHeader(result.report, { answered: true, retrievalNote: result.retrievalNote })}\n${serializeAnswer(result.answer)}`,
+            `${rankingHeader(result.report, { answered: true, retrievalNote: result.retrievalNote, ...libraryLines })}\n${serializeAnswer(result.answer)}`,
           );
         }
 
@@ -546,14 +580,18 @@ ${r.content}\n`,
         if (formattedResults.length === 0) {
           // Empty without a fallback, so that response is unchanged.
           return createResponse(
-            rankingHeader(undefined, { retrievalNote: result.retrievalNote }) +
-              `No results found for '${query}' in ${library}. Try to use a different or more general query.`,
+            rankingHeader(undefined, {
+              retrievalNote: result.retrievalNote,
+              ...libraryLines,
+            }) +
+              `No results found for '${query}' in ${result.library}. Try to use a different or more general query.`,
           );
         }
         return createResponse(
           rankingHeader(result.report, {
             note: result.answerNote,
             retrievalNote: result.retrievalNote,
+            ...libraryLines,
           }) + formattedResults.join(""),
         );
       } catch (error) {
@@ -879,6 +917,56 @@ ${r.content}\n`,
           return createResponse(result.message);
         } catch (error) {
           // Catch errors thrown by the RemoveTool's execute method
+          return createError(error);
+        }
+      },
+    );
+
+    // Describe library tool: changes the catalog, so not in read-only mode
+    server.registerTool(
+      "describe_library",
+      {
+        description:
+          "Show or set the one-line description and the family of an indexed library. The server uses them to choose the library for a search_docs query that names none, and searches the libraries of one family together.",
+        inputSchema: schemas.describeLibrary,
+        annotations: {
+          title: "Describe Library",
+          destructiveHint: false,
+          idempotentHint: true,
+        },
+      },
+      async ({ library, description, family }) => {
+        telemetry.track(TelemetryEvent.TOOL_USED, {
+          tool: "describe_library",
+          context: "mcp_server",
+          library,
+        });
+
+        try {
+          const result = await tools.describeLibrary.execute({
+            library,
+            description,
+            family,
+          });
+          const descriptionSource = {
+            set: "set here",
+            "root page title": "root page title",
+            none: "none",
+          }[result.descriptionSource];
+          const familyLine = {
+            set: `${result.family} (set here)`,
+            rule: "by rule (same site and same first word of the name)",
+            none: "(none)",
+          }[result.familySource];
+          return createResponse(
+            [
+              `Library: ${result.library}`,
+              `Description: ${result.description ? `${result.description} (${descriptionSource})` : "(none)"}`,
+              `Family: ${familyLine}`,
+              `Searched together with: ${result.siblings.length > 0 ? result.siblings.join(", ") : "(nothing)"}`,
+            ].join("\n"),
+          );
+        } catch (error) {
           return createError(error);
         }
       },

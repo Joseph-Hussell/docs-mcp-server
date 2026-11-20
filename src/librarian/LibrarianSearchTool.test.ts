@@ -382,6 +382,54 @@ describe("LibrarianSearchTool", () => {
     }
   });
 
+  it("passes alsoSearch to the ranked search and returns alsoSearched on every path", async () => {
+    const alsoSearch = ["supabase-js"];
+    const ranked = () => {
+      const fake = fakeRanked();
+      fake.execute.mockImplementation(async (options: RankedSearchOptions) => ({
+        results: results(10).slice(0, options.limit ?? 5),
+        alsoSearched: options.alsoSearch ?? [],
+      }));
+      return fake;
+    };
+    const down = fakeStage(async () => {
+      throw new LibrarianUnavailableError("down");
+    }).stage;
+    const pausedRanked = ranked();
+    const pausedTool = new LibrarianSearchTool(pausedRanked.ranked, () => down);
+    await pausedTool.execute(OPTIONS);
+    type Case = [
+      label: string,
+      fake: ReturnType<typeof ranked>,
+      tool: LibrarianSearchTool,
+      format: "auto" | "excerpts",
+    ];
+    const withStage = (
+      label: string,
+      stage: AnswerStage | null,
+      format: "auto" | "excerpts",
+    ): Case => {
+      const fake = ranked();
+      return [label, fake, new LibrarianSearchTool(fake.ranked, () => stage), format];
+    };
+    const cases: Case[] = [
+      withStage("no stage", null, "auto"),
+      withStage("excerpts", fakeStage(async () => ANSWER).stage, "excerpts"),
+      withStage("answered", fakeStage(async () => ANSWER).stage, "auto"),
+      withStage("failed", down, "auto"),
+      ["paused", pausedRanked, pausedTool, "auto"],
+    ];
+
+    for (const [label, fake, tool, format] of cases) {
+      fake.execute.mockClear();
+
+      const result = await tool.execute({ ...OPTIONS, alsoSearch, format });
+
+      expect.soft(fake.execute.mock.calls[0][0].alsoSearch, label).toEqual(alsoSearch);
+      expect.soft(result.alsoSearched, label).toEqual(alsoSearch);
+    }
+  });
+
   it("returns the answer when the outcome listener throws", async () => {
     const { stage } = fakeStage(async () => ANSWER);
     const tool = new LibrarianSearchTool(

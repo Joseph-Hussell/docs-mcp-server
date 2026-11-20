@@ -6,6 +6,11 @@
 import { createRegistryDeps, getConnectionRegistry } from "../connections";
 import { createRankedSearch, type RankedSearchTool } from "../decision";
 import { createLibrarianSearch, type LibrarianSearchTool } from "../librarian";
+import {
+  createResolvingSearch,
+  type DescribeLibraryTool,
+  type ResolvingSearchTool,
+} from "../libraries";
 import type { IPipeline } from "../pipeline/trpc/interfaces";
 import { AutoDetectFetcher } from "../scraper/fetcher";
 import { DocumentManagementClient } from "../store/DocumentManagementClient";
@@ -38,8 +43,12 @@ export interface McpServerTools {
   refresh: RefreshVersionTool;
   search: SearchTool;
   rankedSearch: RankedSearchTool;
-  /** The ranked search with the answer stage; `search_docs` calls this one. */
+  /** The ranked search with the answer stage. */
   librarianSearch: LibrarianSearchTool;
+  /** The answer-stage search with library resolution; `search_docs` calls this one. */
+  resolvingSearch: ResolvingSearchTool;
+  /** The logic of `describe_library`. */
+  describeLibrary: DescribeLibraryTool;
   listJobs: ListJobsTool;
   getJobInfo: GetJobInfoTool;
   cancelJob: CancelJobTool;
@@ -74,6 +83,18 @@ export async function initializeTools(
     () => registry.decisionStage(),
     (outcome, stage) => registry.report("decision", outcome, stage),
   );
+  const librarianSearch = createLibrarianSearch(
+    rankedSearch,
+    () => registry.answerStage(),
+    (outcome, stage) => registry.report("answer", outcome, stage),
+  );
+  const { resolvingSearch, describeLibrary } = createResolvingSearch(
+    librarianSearch,
+    docService,
+    config,
+    () => registry.decisionStage(),
+    (outcome, stage) => registry.report("decision", outcome, stage),
+  );
   const tools: McpServerTools = {
     listLibraries: new ListLibrariesTool(docService),
     listPages: new ListPagesTool(docService),
@@ -83,11 +104,9 @@ export async function initializeTools(
     refresh: new RefreshVersionTool(pipeline),
     search: new SearchTool(docService),
     rankedSearch,
-    librarianSearch: createLibrarianSearch(
-      rankedSearch,
-      () => registry.answerStage(),
-      (outcome, stage) => registry.report("answer", outcome, stage),
-    ),
+    librarianSearch,
+    resolvingSearch,
+    describeLibrary,
     listJobs: new ListJobsTool(pipeline),
     getJobInfo: new GetJobInfoTool(pipeline),
     cancelJob: new CancelJobTool(pipeline),
