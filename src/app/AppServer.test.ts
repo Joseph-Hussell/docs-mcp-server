@@ -6,6 +6,7 @@
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getFreePort } from "../../test/test-helpers";
+import { ChunkContextWriter, startChunkContextWriter } from "../chunkContext";
 import { EventBusService } from "../events";
 import type { IPipeline } from "../pipeline/trpc/interfaces";
 import { RefreshScheduler, startRefreshScheduler } from "../refresh";
@@ -26,6 +27,12 @@ vi.mock("../auth/JwtAccessTokenVerifier", () => ({
 vi.mock("../refresh", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../refresh")>();
   return { ...actual, startRefreshScheduler: vi.fn(actual.startRefreshScheduler) };
+});
+
+// The real context-line writer starts, so the test can see what the server started.
+vi.mock("../chunkContext", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../chunkContext")>();
+  return { ...actual, startChunkContextWriter: vi.fn(actual.startChunkContextWriter) };
 });
 
 /** The backend a server receives: local unless `workerUrl` is given, with an empty store and pipeline. */
@@ -443,6 +450,89 @@ describe("AppServer", () => {
     it("is stopped by stop", async () => {
       const stop = vi.spyOn(RefreshScheduler.prototype, "stop");
       const { server } = await schedulerOf(withInterval);
+
+      await server.stop();
+      running.splice(running.indexOf(server), 1);
+
+      expect(stop).toHaveBeenCalledOnce();
+      stop.mockRestore();
+    });
+  });
+  describe("context-line writer", () => {
+    /** A local backend whose store has vector search and the context methods. */
+    function backendWithVectors(workerUrl?: string): JobsBackend {
+      const base = backend(workerUrl);
+      return {
+        ...base,
+        docService: {
+          getActiveEmbeddingConfig: () => ({
+            provider: "openai",
+            model: "m",
+            dimensions: 768,
+            modelSpec: "openai:m",
+          }),
+          listLibraries: async () => [],
+          findChunksWithoutContext: async () => [],
+          writeChunkContexts: async () => 0,
+          countChunkContexts: async () => ({ chunks: 0, withContext: 0, untried: 0 }),
+        } as unknown as DocumentManagementService,
+      };
+    }
+
+    /** Starts a server and returns the writer it started, or null. */
+    async function writerOf(
+      configure: (config: AppConfig) => void,
+      workerUrl?: string,
+    ): Promise<{ writer: ChunkContextWriter | null; server: AppServer }> {
+      vi.mocked(startChunkContextWriter).mockClear();
+      const server = new AppServer(
+        backendWithVectors(workerUrl),
+        services({ enableApiServer: true }),
+        appConfig(configure),
+      );
+      await server.start();
+      running.push(server);
+      const writer = vi.mocked(startChunkContextWriter).mock.results[0]?.value ?? null;
+      return { writer, server };
+    }
+    const withConcurrency = (config: AppConfig) => {
+      config.chunkContext.maxConcurrency = 2;
+    };
+
+    it("starts when the server runs jobs and is not read-only", async () => {
+      const { writer } = await writerOf(withConcurrency);
+
+      expect(writer).toBeInstanceOf(ChunkContextWriter);
+    });
+
+    it("does not start with a worker URL, in read-only mode or at concurrency 0", async () => {
+      const cases: Array<[string, (config: AppConfig) => void, string | undefined]> = [
+        ["worker URL", withConcurrency, "http://worker:8080"],
+        [
+          "read-only",
+          (config) => {
+            withConcurrency(config);
+            config.app.readOnly = true;
+          },
+          undefined,
+        ],
+        [
+          "concurrency 0",
+          (config) => {
+            config.chunkContext.maxConcurrency = 0;
+          },
+          undefined,
+        ],
+      ];
+      for (const [label, configure, workerUrl] of cases) {
+        const { writer } = await writerOf(configure, workerUrl);
+        expect.soft(writer, label).toBeNull();
+      }
+    });
+
+    it("is stopped by stop", async () => {
+      const stop = vi.spyOn(ChunkContextWriter.prototype, "stop");
+      const { server } = await writerOf(withConcurrency);
 
       await server.stop();
       running.splice(running.indexOf(server), 1);

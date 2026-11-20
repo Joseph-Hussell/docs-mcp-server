@@ -426,6 +426,55 @@ describe("formatIndexReport", () => {
     });
   });
 
+  describe("context lines", () => {
+    it("states the count after the page check lines", () => {
+      const text = formatIndexReport(
+        { ...result(plainIndex), contextLines: { chunks: 8361, withContext: 4000 } },
+        now,
+      );
+
+      expect(text.split("\n").slice(5)).toEqual([
+        "Pages: 10 indexed, 0 skipped by the page check, 0 empty, 0 failed, 0 unsupported",
+        "Page check: 693 pages checked, 0 not checked",
+        "Text addressed to AI agents: 683 pages, 1,402 chunks. search_docs names the results that contain it.",
+        "Context lines: 4,000 of 8,361 chunks",
+      ]);
+    });
+
+    it("states the count before the lists of an index run", () => {
+      const lines = formatIndexReport(
+        { ...result(fullIndex), contextLines: { chunks: 1, withContext: 0 } },
+        now,
+      ).split("\n");
+
+      expect(lines[lines.indexOf("Skipped by the page check (1):") - 2]).toBe(
+        "Context lines: 0 of 1 chunk",
+      );
+    });
+
+    it("states the count under the header of a report with only a refresh", () => {
+      const lines = formatIndexReport(
+        {
+          ...result(undefined, refresh),
+          contextLines: { chunks: 687, withContext: 687 },
+        },
+        now,
+      ).split("\n");
+
+      expect(lines.slice(2, 5)).toEqual([
+        "Last checked: 2026-11-20 (7 days ago)",
+        "Context lines: 687 of 687 chunks",
+        "",
+      ]);
+    });
+
+    it("leaves the line out without counts", () => {
+      expect(formatIndexReport(result(fullIndex, refresh), now)).not.toContain(
+        "Context lines",
+      );
+    });
+  });
+
   it("says that no report exists and when one is written", () => {
     expect(formatIndexReport({ library: "neon", version: null, file: null })).toBe(
       "No index report exists for neon. One is written when the library is next indexed or refreshed.",

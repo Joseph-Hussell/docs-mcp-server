@@ -1129,6 +1129,90 @@ describe("refresh settings", () => {
   });
 });
 
+describe("chunkContext settings", () => {
+  it("defaults to the documented settings", () => {
+    expect(loadWithoutFile().chunkContext).toEqual({
+      maxConcurrency: 2,
+      timeoutMs: 300000,
+      retryAfterMs: 60000,
+      maxOutputTokens: 4000,
+      startupDelayMinutes: 5,
+    });
+  });
+
+  it("reads each chunkContext setting from a variable named after its path", () => {
+    const cases: Array<
+      [name: string, value: string, setting: string, expected: unknown]
+    > = [
+      ["DOCS_MCP_CHUNK_CONTEXT_MAX_CONCURRENCY", "0", "chunkContext.maxConcurrency", 0],
+      ["DOCS_MCP_CHUNK_CONTEXT_MAX_CONCURRENCY", "16", "chunkContext.maxConcurrency", 16],
+      ["DOCS_MCP_CHUNK_CONTEXT_TIMEOUT_MS", "5000", "chunkContext.timeoutMs", 5000],
+      ["DOCS_MCP_CHUNK_CONTEXT_TIMEOUT_MS", "1800000", "chunkContext.timeoutMs", 1800000],
+      ["DOCS_MCP_CHUNK_CONTEXT_RETRY_AFTER_MS", "0", "chunkContext.retryAfterMs", 0],
+      [
+        "DOCS_MCP_CHUNK_CONTEXT_RETRY_AFTER_MS",
+        "3600000",
+        "chunkContext.retryAfterMs",
+        3600000,
+      ],
+      [
+        "DOCS_MCP_CHUNK_CONTEXT_MAX_OUTPUT_TOKENS",
+        "500",
+        "chunkContext.maxOutputTokens",
+        500,
+      ],
+      [
+        "DOCS_MCP_CHUNK_CONTEXT_MAX_OUTPUT_TOKENS",
+        "32000",
+        "chunkContext.maxOutputTokens",
+        32000,
+      ],
+      [
+        "DOCS_MCP_CHUNK_CONTEXT_STARTUP_DELAY_MINUTES",
+        "0.5",
+        "chunkContext.startupDelayMinutes",
+        0.5,
+      ],
+      [
+        "DOCS_MCP_CHUNK_CONTEXT_STARTUP_DELAY_MINUTES",
+        "1440",
+        "chunkContext.startupDelayMinutes",
+        1440,
+      ],
+    ];
+
+    for (const [name, value, setting, expected] of cases) {
+      vi.stubEnv(name, value);
+      expect
+        .soft(getConfigValue(loadWithoutFile(), setting), `${name}=${value}`)
+        .toEqual(expected);
+      vi.stubEnv(name, undefined);
+    }
+  });
+
+  it("fails loading on a chunkContext setting outside its range", () => {
+    const cases: Array<[name: string, value: string]> = [
+      ["DOCS_MCP_CHUNK_CONTEXT_MAX_CONCURRENCY", "-1"],
+      ["DOCS_MCP_CHUNK_CONTEXT_MAX_CONCURRENCY", "17"],
+      ["DOCS_MCP_CHUNK_CONTEXT_MAX_CONCURRENCY", "1.5"],
+      ["DOCS_MCP_CHUNK_CONTEXT_TIMEOUT_MS", "4999"],
+      ["DOCS_MCP_CHUNK_CONTEXT_TIMEOUT_MS", "1800001"],
+      ["DOCS_MCP_CHUNK_CONTEXT_RETRY_AFTER_MS", "-1"],
+      ["DOCS_MCP_CHUNK_CONTEXT_RETRY_AFTER_MS", "3600001"],
+      ["DOCS_MCP_CHUNK_CONTEXT_MAX_OUTPUT_TOKENS", "499"],
+      ["DOCS_MCP_CHUNK_CONTEXT_MAX_OUTPUT_TOKENS", "32001"],
+      ["DOCS_MCP_CHUNK_CONTEXT_STARTUP_DELAY_MINUTES", "-1"],
+      ["DOCS_MCP_CHUNK_CONTEXT_STARTUP_DELAY_MINUTES", "1441"],
+    ];
+
+    for (const [name, value] of cases) {
+      vi.stubEnv(name, value);
+      expect.soft(() => loadWithoutFile(), `${name}=${value}`).toThrow();
+      vi.stubEnv(name, undefined);
+    }
+  });
+});
+
 describe("librarian settings", () => {
   it("defaults to no answer model, with the documented settings", () => {
     const config = loadWithoutFile();

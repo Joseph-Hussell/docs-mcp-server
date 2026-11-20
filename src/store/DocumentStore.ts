@@ -124,6 +124,31 @@ const VERSION_FTS_FILTER = `+f.rowid IN (
   WHERE vp.version_id = ?
 )`;
 
+/**
+ * Fork: the embedding input of a chunk: the page's title and URL and the
+ * chunk's section path as a header, the chunk's line of context when it has
+ * one, then the chunk's text. Without a line it is the input every chunk had
+ * before lines existed. The document template is applied later, when the text
+ * is embedded.
+ * @param title The page's title.
+ * @param url The page's URL.
+ * @param path The chunk's section path; empty for none.
+ * @param content The chunk's text.
+ * @param context The chunk's line of context; empty or absent for none.
+ * @returns The text to embed.
+ */
+export function chunkEmbeddingText(
+  title: string,
+  url: string,
+  path: string[],
+  content: string,
+  context?: string,
+): string {
+  const header = `<title>${title}</title>\n<url>${url}</url>\n<path>${path.join(" / ")}</path>\n`;
+  const line = context ? `<context>${context}</context>\n` : "";
+  return `${header}${line}${content}`;
+}
+
 interface EmbeddingBatchContext {
   url: string;
   batchIndex: number;
@@ -2180,10 +2205,10 @@ export class DocumentStore {
       let paddedEmbeddings: number[][] = [];
 
       if (this.isVectorSearchEnabled) {
-        const texts = chunks.map((chunk) => {
-          const header = `<title>${title}</title>\n<url>${url}</url>\n<path>${(chunk.section.path || []).join(" / ")}</path>\n`;
-          return `${header}${chunk.content}`;
-        });
+        // Fork: one function builds the embedding input; a new chunk has no line yet.
+        const texts = chunks.map((chunk) =>
+          chunkEmbeddingText(title, url, chunk.section.path || [], chunk.content),
+        );
 
         // Validate chunk body sizes before creating embeddings.
         // Note: We compare the chunk body (without the metadata header) against maxChunkSize,
@@ -3354,5 +3379,207 @@ export class DocumentStore {
     } catch (error) {
       throw new ConnectionError("Failed to get version composition", error);
     }
+  }
+
+  /**
+   * Fork: reads the chunks of a library version whose metadata has no
+   * `context` key, by page. A chunk marked as tried (`""`) is not returned.
+   * @param library Library name (case-insensitive).
+   * @param version Version name; `""` for the unversioned one.
+   * @returns The pages with such chunks, each with its title, URL and those
+   *   chunks in page order; none for a version that does not exist.
+   */
+  async findChunksWithoutContext(
+    library: string,
+    version: string,
+  ): Promise<
+    Array<{
+      title: string;
+      url: string;
+      chunks: Array<{ id: number; content: string; path: string[] }>;
+    }>
+  > {
+    try {
+      const versionRow = this.statements.getVersionId.get(
+        normalizeLibraryName(library),
+        normalizeVersionLabel(version),
+      ) as { id: number } | undefined;
+      if (!versionRow) return [];
+      const rows = this.db
+        .prepare<[number]>(
+          `SELECT d.id, d.content, json_extract(d.metadata, '$.path') AS path,
+             d.page_id, p.title, p.url
+           FROM documents d JOIN pages p ON d.page_id = p.id
+           WHERE p.version_id = ? AND json_type(d.metadata, '$.context') IS NULL
+           ORDER BY p.id, d.sort_order, d.id`,
+        )
+        .all(versionRow.id) as Array<{
+        id: number;
+        content: string;
+        path: string | null;
+        page_id: number;
+        title: string | null;
+        url: string;
+      }>;
+      const pages = new Map<
+        number,
+        {
+          title: string;
+          url: string;
+          chunks: Array<{ id: number; content: string; path: string[] }>;
+        }
+      >();
+      for (const row of rows) {
+        let page = pages.get(row.page_id);
+        if (page === undefined) {
+          page = { title: row.title ?? "", url: row.url, chunks: [] };
+          pages.set(row.page_id, page);
+        }
+        const path: unknown = row.path === null ? [] : JSON.parse(row.path);
+        page.chunks.push({
+          id: row.id,
+          content: row.content,
+          path: Array.isArray(path) ? path.map(String) : [],
+        });
+      }
+      return [...pages.values()];
+    } catch (error) {
+      throw new ConnectionError("Failed to read chunks without context", error);
+    }
+  }
+
+  /**
+   * Fork: writes the line of context of chunks of one page and embeds each
+   * chunk with a non-empty line again, with {@link chunkEmbeddingText}. An
+   * empty line marks the chunk as tried and keeps its embedding. One
+   * transaction writes every row; a row whose text is no longer `content`
+   * (a refresh changed or replaced it) is left as it is. The keyword index is
+   * rebuilt by the update trigger from the unchanged text.
+   * @param library Library name, for the log.
+   * @param version Version name, for the log.
+   * @param page The page's title and URL, for the embedding header.
+   * @param lines Each chunk's id, text, section path and line.
+   * @returns The rows given a non-empty line; tried marks are not counted.
+   * @throws {ConnectionError} When the embedding or the write fails.
+   */
+  async writeChunkContexts(
+    library: string,
+    version: string,
+    page: { title: string; url: string },
+    lines: Array<{ id: number; content: string; path: string[]; context: string }>,
+  ): Promise<number> {
+    try {
+      const embedded = this.isVectorSearchEnabled
+        ? lines.filter((line) => line.context !== "")
+        : [];
+      const vectors = new Map<number, Buffer>();
+      if (embedded.length > 0) {
+        const raw = await this.embedInBatches(
+          embedded.map((line) =>
+            chunkEmbeddingText(
+              page.title,
+              page.url,
+              line.path,
+              line.content,
+              line.context,
+            ),
+          ),
+        );
+        embedded.forEach((line, index) => {
+          vectors.set(
+            line.id,
+            Buffer.from(new Float32Array(this.padVector(raw[index])).buffer),
+          );
+        });
+      }
+      const withEmbedding = this.db.prepare<[Buffer, string, number, string]>(
+        "UPDATE documents SET embedding = ?, metadata = json_set(metadata, '$.context', ?) WHERE id = ? AND content = ?",
+      );
+      const withoutEmbedding = this.db.prepare<[string, number, string]>(
+        "UPDATE documents SET metadata = json_set(metadata, '$.context', ?) WHERE id = ? AND content = ?",
+      );
+      const written = this.db.transaction((): number => {
+        let count = 0;
+        for (const line of lines) {
+          const vector = vectors.get(line.id);
+          const result =
+            vector === undefined
+              ? withoutEmbedding.run(line.context, line.id, line.content)
+              : withEmbedding.run(vector, line.context, line.id, line.content);
+          if (result.changes > 0 && line.context !== "") count++;
+        }
+        return count;
+      })();
+      logger.debug(
+        `Wrote ${written} context lines for ${page.url} (${library}@${version || "latest"})`,
+      );
+      return written;
+    } catch (error) {
+      throw new ConnectionError("Failed to write chunk contexts", error);
+    }
+  }
+
+  /**
+   * Fork: counts the chunks of a library version and those with a line of
+   * context. A chunk marked as tried counts as without a line.
+   * @param library Library name (case-insensitive).
+   * @param version Version name; `""` for the unversioned one.
+   * @returns All chunks, those with a non-empty line, and those without a
+   *   `context` key (neither written nor tried); zeros for a version that does
+   *   not exist.
+   */
+  async countChunkContexts(
+    library: string,
+    version: string,
+  ): Promise<{ chunks: number; withContext: number; untried: number }> {
+    try {
+      const versionRow = this.statements.getVersionId.get(
+        normalizeLibraryName(library),
+        normalizeVersionLabel(version),
+      ) as { id: number } | undefined;
+      if (!versionRow) return { chunks: 0, withContext: 0, untried: 0 };
+      const row = this.db
+        .prepare<[number]>(
+          `SELECT COUNT(d.id) AS chunks,
+             COALESCE(SUM(COALESCE(json_extract(d.metadata, '$.context'), '') <> ''), 0) AS with_context,
+             COALESCE(SUM(json_type(d.metadata, '$.context') IS NULL), 0) AS untried
+           FROM documents d JOIN pages p ON d.page_id = p.id
+           WHERE p.version_id = ?`,
+        )
+        .get(versionRow.id) as { chunks: number; with_context: number; untried: number };
+      return { chunks: row.chunks, withContext: row.with_context, untried: row.untried };
+    } catch (error) {
+      throw new ConnectionError("Failed to count chunk contexts", error);
+    }
+  }
+
+  /**
+   * Fork: embeds texts in batches within `embeddings.batchChars` and
+   * `embeddings.batchSize`, as `addDocuments` batches a page's chunks.
+   * @param texts The texts, without the document template.
+   * @returns One vector per text, in order, not padded.
+   */
+  private async embedInBatches(texts: string[]): Promise<number[][]> {
+    const vectors: number[][] = [];
+    let batch: string[] = [];
+    let size = 0;
+    for (const text of texts) {
+      if (batch.length > 0 && size + text.length > this.embeddingBatchChars) {
+        vectors.push(...(await this.embedDocumentsWithRetry(batch)));
+        batch = [];
+        size = 0;
+      }
+      batch.push(text);
+      size += text.length;
+      if (batch.length >= this.embeddingBatchSize) {
+        vectors.push(...(await this.embedDocumentsWithRetry(batch)));
+        batch = [];
+        size = 0;
+      }
+    }
+    if (batch.length > 0) {
+      vectors.push(...(await this.embedDocumentsWithRetry(batch)));
+    }
+    return vectors;
   }
 }

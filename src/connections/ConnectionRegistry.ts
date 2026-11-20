@@ -160,6 +160,8 @@ export class ConnectionRegistry {
   private embeddingEdited = false;
   private decision: DecisionStage | null;
   private answer: AnswerStage | null;
+  /** The `librarian` section the answer stage was last built from. */
+  private answerSection: LibrarianConfig;
 
   /**
    * @param config The configuration loaded at start.
@@ -178,6 +180,7 @@ export class ConnectionRegistry {
       deps.applied?.fromEnvironment ??
       new Set(allFieldVariables().filter((name) => deps.env[name] !== undefined));
     this.decision = buildSafely("decision", () => createDecisionStage(config), null);
+    this.answerSection = config.librarian;
     this.answer = buildSafely(
       "answer",
       () => createAnswerStage(config, this.decision?.client ?? null),
@@ -199,6 +202,16 @@ export class ConnectionRegistry {
    */
   answerStage(): AnswerStage | null {
     return this.answer;
+  }
+
+  /**
+   * The effective `librarian` section: the loaded one until the answer or the
+   * decision connection is saved or cleared, then the one with the connection's
+   * new values. The context-line pass builds its model from it.
+   * @returns The section; an empty `model` means no answer model is configured.
+   */
+  answerSettings(): LibrarianConfig {
+    return this.answerSection;
   }
 
   /**
@@ -440,6 +453,7 @@ export class ConnectionRegistry {
       );
     }
     const librarian = this.effectiveLibrarianSection();
+    this.answerSection = librarian;
     this.answer = buildSafely(
       "answer",
       () => createAnswerStage({ librarian }, this.decision?.client ?? null),

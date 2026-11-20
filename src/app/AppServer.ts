@@ -21,6 +21,7 @@ import {
   protectedResourceMetadataPaths,
   protectedResourceMetadataUrl,
 } from "../auth/protectedResourceMetadata";
+import { type ChunkContextWriter, startChunkContextWriter } from "../chunkContext";
 import { createRegistryDeps, getConnectionRegistry } from "../connections";
 import { type RefreshScheduler, startRefreshScheduler } from "../refresh";
 import type { JobsBackend } from "../services/backend";
@@ -87,6 +88,8 @@ export class AppServer {
   private readonly mcpEndpointUrl: string;
   /** Fork: refreshes library versions on a schedule; set while a local, writable server runs. */
   private refreshScheduler: RefreshScheduler | null = null;
+  /** Fork: writes lines of context for stored chunks; set while a local, writable server runs. */
+  private chunkContextWriter: ChunkContextWriter | null = null;
 
   /**
    * @param backend The services to serve. Whoever opened them closes them;
@@ -243,6 +246,12 @@ export class AppServer {
         docService: this.backend.docService,
         enabled: this.runsJobs && !this.appConfig.app.readOnly,
       });
+      // Fork: the same server writes lines of context for stored chunks in the background.
+      this.chunkContextWriter = startChunkContextWriter(this.appConfig, {
+        docService: this.backend.docService,
+        eventBus: this.backend.eventBus,
+        enabled: this.runsJobs && !this.appConfig.app.readOnly,
+      });
 
       // Setup WebSocket server for tRPC subscriptions if API server is enabled
       if (this.serverConfig.enableApiServer) {
@@ -262,6 +271,9 @@ export class AppServer {
    * Stop the application server and cleanup all services.
    */
   async stop(): Promise<void> {
+    // Fork: the context-line pass stops first; lines already written stay.
+    this.chunkContextWriter?.stop();
+    this.chunkContextWriter = null;
     // Fork: no scheduled refresh starts while the server shuts down.
     this.refreshScheduler?.stop();
     this.refreshScheduler = null;

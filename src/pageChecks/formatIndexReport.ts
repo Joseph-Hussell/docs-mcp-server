@@ -38,11 +38,18 @@ export function formatIndexReport(
   const lastChecked = Number.isNaN(checkedTime)
     ? []
     : [`Last checked: ${checkedPhrase(new Date(checkedTime), now)}`];
+  // Fork: the count of context lines, read from the store when the report is requested.
+  const contextLine =
+    result.contextLines === undefined
+      ? []
+      : [
+          `Context lines: ${count(result.contextLines.withContext)} of ${plural(result.contextLines.chunks, "chunk")}`,
+        ];
   if (file.index !== undefined) {
-    const [indexedLine, ...rest] = indexSection(file.index);
+    const [indexedLine, ...rest] = indexSection(file.index, contextLine);
     lines.push(indexedLine, ...lastChecked, ...rest);
   } else {
-    lines.push(...lastChecked);
+    lines.push(...lastChecked, ...contextLine);
   }
   if (file.refresh !== undefined) {
     lines.push("", ...refreshSection(file.refresh));
@@ -50,8 +57,8 @@ export function formatIndexReport(
   return lines.join("\n");
 }
 
-/** The lines of an index run, from its time line on. */
-function indexSection(report: RunReport): string[] {
+/** The lines of an index run, from its time line on, with `contextLine` after the page check. */
+function indexSection(report: RunReport, contextLine: string[]): string[] {
   const { pages } = report;
   const pageCounts = [
     `${count(pages.stored)} indexed`,
@@ -86,7 +93,7 @@ function indexSection(report: RunReport): string[] {
   } else {
     lines.push("Page check: not run (no decision model configured)");
   }
-  return [...lines, ...listSections(report)];
+  return [...lines, ...contextLine, ...listSections(report)];
 }
 
 /** The lines of a refresh run. */

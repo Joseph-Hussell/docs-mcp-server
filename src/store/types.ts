@@ -35,6 +35,7 @@ export interface DbChunkMetadata {
   // TODO: Check if `types` is properly used
   types?: string[]; // Types of content in this chunk (e.g., "text", "code", "table")
   agentText?: boolean; // Fork: set only when the chunk contains text addressed to AI agents
+  context?: string; // Fork: the chunk's line of context for its embedding; "" when the model gave none
   // TODO: Enable additional metadata fields again once we have a clear schema for what metadata we want to store with each chunk.
   // Allow for additional chunk-specific metadata
   // [key: string]: unknown;

@@ -642,6 +642,45 @@ export class DocumentManagementService {
   }
 
   /**
+   * Fork: reads the chunks of a library version that have no line of context
+   * and are not marked as tried, by page, for the context-line pass.
+   * @param library Library name.
+   * @param version Version label; `""` for the unversioned one.
+   * @returns The pages with such chunks, each with its title, URL and those chunks in order.
+   */
+  async findChunksWithoutContext(library: string, version: string) {
+    return this.store.findChunksWithoutContext(library, version);
+  }
+
+  /**
+   * Fork: writes the lines of context of chunks of one page and embeds them again.
+   * @param library Library name.
+   * @param version Version label; `""` for the unversioned one.
+   * @param page The page's title and URL.
+   * @param lines Each chunk's id, text, section path and line; `""` marks it as tried.
+   * @returns The rows given a non-empty line.
+   */
+  async writeChunkContexts(
+    library: string,
+    version: string,
+    page: { title: string; url: string },
+    lines: Array<{ id: number; content: string; path: string[]; context: string }>,
+  ): Promise<number> {
+    return this.store.writeChunkContexts(library, version, page, lines);
+  }
+
+  /**
+   * Fork: counts the chunks of a library version, those with a line of
+   * context, and those neither written nor tried.
+   * @param library Library name.
+   * @param version Version label; `""` for the unversioned one.
+   * @returns The counts; zeros for a version that does not exist.
+   */
+  async countChunkContexts(library: string, version: string) {
+    return this.store.countChunkContexts(library, version);
+  }
+
+  /**
    * Completely removes a library version and all associated documents.
    * Also removes the library if no other versions remain.
    * If the specified version doesn't exist but the library exists with no versions, removes the library.

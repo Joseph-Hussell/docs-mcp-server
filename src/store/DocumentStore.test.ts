@@ -3073,3 +3073,204 @@ describe("DocumentStore - Page Lookup", () => {
     });
   });
 });
+
+/**
+ * Fork: the line of context of a chunk: its embedding input, the chunks the
+ * pass reads, the write and the counts.
+ */
+describe("DocumentStore - Context lines", () => {
+  let store: DocumentStore;
+  const url = "https://example.com/guide";
+
+  beforeEach(async () => {
+    mockEmbeddingDimension.value = 1536;
+    vi.stubEnv("OPENAI_API_KEY", "test-key");
+    const config = configWith("openai:text-embedding-3-small");
+    config.embeddings.documentTemplate = "";
+    store = new DocumentStore(":memory:", config);
+    await store.initialize();
+  });
+
+  afterEach(async () => {
+    await store.shutdown();
+    vi.unstubAllEnvs();
+  });
+
+  /** The store's database. */
+  function dbOf(): DatabaseType {
+    return (store as unknown as { db: DatabaseType }).db;
+  }
+
+  /** Stores a page of `url` with one chunk per text, in section ["A", "B"]. */
+  async function addPage(
+    pageUrl: string,
+    texts: string[],
+    version = "1.0",
+  ): Promise<void> {
+    await store.addDocuments("ctx", version, 1, {
+      ...createScrapeResult("Guide", pageUrl, "unused"),
+      chunks: texts.map((content) => ({
+        types: ["text"],
+        content,
+        section: { level: 2, path: ["A", "B"] },
+      })),
+    });
+  }
+
+  /** The ids of the chunks of `pageUrl`, in page order. */
+  function idsOf(pageUrl: string): number[] {
+    return (
+      dbOf()
+        .prepare(
+          "SELECT d.id FROM documents d JOIN pages p ON d.page_id = p.id WHERE p.url = ? ORDER BY d.sort_order",
+        )
+        .all(pageUrl) as Array<{ id: number }>
+    ).map((row) => row.id);
+  }
+
+  /** The stored row of a chunk. */
+  function rowOf(id: number): { content: string; metadata: string; embedding: Buffer } {
+    return dbOf()
+      .prepare(
+        "SELECT content, json(metadata) AS metadata, embedding FROM documents WHERE id = ?",
+      )
+      .get(id) as { content: string; metadata: string; embedding: Buffer };
+  }
+
+  it("embeds a new chunk with exactly the input it had before context lines", async () => {
+    const embedDocuments = vi.mocked(embeddingsOf(store).embedDocuments);
+    embedDocuments.mockClear();
+
+    await addPage(url, ["Set the timeout to 0 to turn it off."]);
+
+    expect(embedDocuments.mock.calls[0][0]).toEqual([
+      "<title>Guide</title>\n<url>https://example.com/guide</url>\n<path>A / B</path>\nSet the timeout to 0 to turn it off.",
+    ]);
+  });
+
+  it("returns the chunks without a context key by page in order, and not tried ones", async () => {
+    await addPage(url, ["one", "two", "three"]);
+    await addPage("https://example.com/other", ["four"]);
+    const [first, second, third] = idsOf(url);
+    await store.writeChunkContexts("ctx", "1.0", { title: "Guide", url }, [
+      { id: first, content: "one", path: ["A", "B"], context: "A line." },
+      { id: second, content: "two", path: ["A", "B"], context: "" },
+    ]);
+
+    expect(await store.findChunksWithoutContext("ctx", "1.0")).toEqual([
+      {
+        title: "Guide",
+        url,
+        chunks: [{ id: third, content: "three", path: ["A", "B"] }],
+      },
+      {
+        title: "Guide",
+        url: "https://example.com/other",
+        chunks: [
+          {
+            id: idsOf("https://example.com/other")[0],
+            content: "four",
+            path: ["A", "B"],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("writes the line into the metadata and embeds the chunk with it", async () => {
+    await addPage(url, ["Set the timeout to 0."]);
+    const [id] = idsOf(url);
+    const embedDocuments = vi.mocked(embeddingsOf(store).embedDocuments);
+    embedDocuments.mockClear();
+    const before = rowOf(id).embedding;
+    const line =
+      "Neon Postgres connection pooling with PgBouncer for serverless functions.";
+
+    const written = await store.writeChunkContexts(
+      "ctx",
+      "1.0",
+      { title: "Guide", url },
+      [{ id, content: "Set the timeout to 0.", path: ["A", "B"], context: line }],
+    );
+
+    expect(written).toBe(1);
+    expect(embedDocuments.mock.calls[0][0]).toEqual([
+      `<title>Guide</title>\n<url>https://example.com/guide</url>\n<path>A / B</path>\n<context>${line}</context>\nSet the timeout to 0.`,
+    ]);
+    expect(JSON.parse(rowOf(id).metadata)).toEqual({
+      types: ["text"],
+      level: 2,
+      path: ["A", "B"],
+      context: line,
+    });
+    expect(rowOf(id).embedding.equals(before)).toBe(false);
+  });
+
+  it("keeps the stored text, the keyword index and the result text unchanged", async () => {
+    await addPage(url, ["Set the timeout to 0."]);
+    const [id] = idsOf(url);
+    const ftsRow = () =>
+      dbOf()
+        .prepare("SELECT content, title, url, path FROM documents_fts WHERE rowid = ?")
+        .get(id);
+    const ftsBefore = ftsRow();
+
+    await store.writeChunkContexts("ctx", "1.0", { title: "Guide", url }, [
+      {
+        id,
+        content: "Set the timeout to 0.",
+        path: ["A", "B"],
+        context: "PgBouncer pooling",
+      },
+    ]);
+
+    expect(rowOf(id).content).toBe("Set the timeout to 0.");
+    expect(ftsRow()).toEqual(ftsBefore);
+    const matches = dbOf()
+      .prepare("SELECT rowid FROM documents_fts WHERE documents_fts MATCH 'PgBouncer'")
+      .all();
+    expect(matches).toEqual([]);
+    const results = await store.findByContent("ctx", "1.0", "timeout", 5);
+    expect(results.map((result) => result.content)).toEqual(["Set the timeout to 0."]);
+  });
+
+  it("writes nothing to a chunk whose text is no longer the text the line was written for", async () => {
+    await addPage(url, ["Old text."]);
+    const [id] = idsOf(url);
+    const before = rowOf(id);
+
+    const written = await store.writeChunkContexts(
+      "ctx",
+      "1.0",
+      { title: "Guide", url },
+      [
+        { id, content: "Other text.", path: ["A", "B"], context: "A line." },
+        { id, content: "Other text.", path: ["A", "B"], context: "" },
+      ],
+    );
+
+    expect(written).toBe(0);
+    expect(rowOf(id)).toEqual(before);
+  });
+
+  it("counts the chunks, those with a line and those neither written nor tried", async () => {
+    await addPage(url, ["one", "two", "three", "four"]);
+    await addPage("https://example.com/v2", ["other version"], "2.0");
+    const [first, second] = idsOf(url);
+    await store.writeChunkContexts("ctx", "1.0", { title: "Guide", url }, [
+      { id: first, content: "one", path: ["A", "B"], context: "A line." },
+      { id: second, content: "two", path: ["A", "B"], context: "" },
+    ]);
+
+    expect(await store.countChunkContexts("CTX", "1.0")).toEqual({
+      chunks: 4,
+      withContext: 1,
+      untried: 2,
+    });
+    expect(await store.countChunkContexts("ctx", "9.9")).toEqual({
+      chunks: 0,
+      withContext: 0,
+      untried: 0,
+    });
+  });
+});

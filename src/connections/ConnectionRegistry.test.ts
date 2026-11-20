@@ -638,6 +638,26 @@ describe("ConnectionRegistry stages", () => {
     expect(registry.answerStage()).not.toBeNull();
   });
 
+  it("gives the effective answer settings, before and after an answer save", async () => {
+    const registry = registryWith({
+      config: configWith({
+        librarian: { model: "openai:start", baseUrl: "http://s/v1" },
+      }),
+    });
+    expect(registry.answerSettings()).toMatchObject({
+      model: "openai:start",
+      baseUrl: "http://s/v1",
+    });
+
+    await registry.save("answer", { model: "openai:qwen3", baseUrl: "http://a/v1" });
+
+    expect(registry.answerSettings()).toMatchObject({
+      model: "openai:qwen3",
+      baseUrl: "http://a/v1",
+      sourceLimit: defaults.librarian.sourceLimit,
+    });
+  });
+
   it("removes a stage when its connection is cleared to nothing", async () => {
     const registry = registryWith({
       saved: { version: 1, decision: { baseUrl: "http://d:8741" } },

@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LibraryNotFoundInStoreError } from "../store/errors";
 import type { IDocumentManagement } from "../store/trpc/interfaces";
 import { ValidationError } from "../tools/errors";
-import { GetIndexReportTool } from "./GetIndexReportTool";
+import { type ContextLineSource, GetIndexReportTool } from "./GetIndexReportTool";
 import { buildRunReport, type RunReport } from "./IndexReport";
 import { IndexReportFiles } from "./IndexReportFiles";
 
@@ -113,5 +113,63 @@ describe("GetIndexReportTool", () => {
 
     await expect(tool.execute({ library: "  " })).rejects.toBeInstanceOf(ValidationError);
     expect(validateLibraryExists).not.toHaveBeenCalled();
+  });
+});
+
+describe("GetIndexReportTool context lines", () => {
+  /** A count of `withContext` of 8,361 chunks, with or without an answer model. */
+  function contexts(withContext: number, hasAnswerModel: boolean) {
+    const source: ContextLineSource = {
+      countChunkContexts: vi.fn(async () => ({ chunks: 8361, withContext })),
+      hasAnswerModel: () => hasAnswerModel,
+    };
+    return source;
+  }
+
+  it("adds the counts of the report's version when an answer model is configured", async () => {
+    reports.writeIndex("React", "18.0.0", indexReport("18.0.0", "2026-11-19T10:00:00Z"));
+    const source = contexts(0, true);
+    const tool = new GetIndexReportTool(fakeDocService().docService, reports, source);
+
+    const result = await tool.execute({ library: "react" });
+
+    expect(result.contextLines).toEqual({ chunks: 8361, withContext: 0 });
+    expect(source.countChunkContexts).toHaveBeenCalledWith("React", "18.0.0");
+  });
+
+  it("leaves the counts out without an answer model and without lines", async () => {
+    reports.writeIndex("React", "18.0.0", indexReport("18.0.0", "2026-11-19T10:00:00Z"));
+    const tool = new GetIndexReportTool(
+      fakeDocService().docService,
+      reports,
+      contexts(0, false),
+    );
+
+    const result = await tool.execute({ library: "react", version: "18.0.0" });
+
+    expect(result).not.toHaveProperty("contextLines");
+  });
+
+  it("adds the counts without an answer model when chunks have lines", async () => {
+    reports.writeIndex("React", "18.0.0", indexReport("18.0.0", "2026-11-19T10:00:00Z"));
+    const tool = new GetIndexReportTool(
+      fakeDocService().docService,
+      reports,
+      contexts(4000, false),
+    );
+
+    const result = await tool.execute({ library: "react", version: "18.0.0" });
+
+    expect(result.contextLines).toEqual({ chunks: 8361, withContext: 4000 });
+  });
+
+  it("counts nothing for a library version without a report", async () => {
+    const source = contexts(4000, true);
+    const tool = new GetIndexReportTool(fakeDocService().docService, reports, source);
+
+    const result = await tool.execute({ library: "react", version: "17.0.0" });
+
+    expect(result).not.toHaveProperty("contextLines");
+    expect(source.countChunkContexts).not.toHaveBeenCalled();
   });
 });

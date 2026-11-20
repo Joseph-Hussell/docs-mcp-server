@@ -2,10 +2,12 @@
  * The checks at indexing: the page check and the agent-text check of each
  * indexed page, the index report of every run, and the `get_index_report` tool.
  */
+import { effectiveAnswerSettings, hasChunkContextStore } from "../chunkContext";
 import { getConnectionRegistry } from "../connections";
 import type { DecisionConfig } from "../decision/config";
 import { SystemOneClient } from "../decision/SystemOneClient";
 import type { DecisionClient } from "../decision/types";
+import type { LibrarianConfig } from "../librarian/config";
 import type { RefreshConfig } from "../refresh/config";
 import type { StoredPage } from "../refresh/samePage";
 import { takeSitemapDates } from "../refresh/sitemapDates";
@@ -23,7 +25,11 @@ export { agentTextNote } from "./agentTextNote";
 export type { PageCheckSettings, PageChecksConfig } from "./config";
 export { PAGE_CHECKS_DEFAULT_CONFIG, pageChecksConfigSchema } from "./config";
 export { formatIndexReport } from "./formatIndexReport";
-export type { GetIndexReportOptions, GetIndexReportResult } from "./GetIndexReportTool";
+export type {
+  ContextLineSource,
+  GetIndexReportOptions,
+  GetIndexReportResult,
+} from "./GetIndexReportTool";
 export { GetIndexReportTool } from "./GetIndexReportTool";
 export type {
   FreshnessState,
@@ -153,18 +159,37 @@ export function createIngestion(
 
 /**
  * Builds the logic of the `get_index_report` tool on the process's report files.
+ * With a local document service, the report counts the chunks with a line of
+ * context when an answer model is configured (the connection registry's, or
+ * `librarian.model` without one) or any chunk has a line.
  * @param docService Checks that a library exists and gives its stored name.
- * @param config A configuration holding the `pageChecks` section.
+ * @param config A configuration holding the `pageChecks` section and, for the
+ *   count of context lines without a connection registry, the `librarian` section.
  * @param env The environment, for the default location of the report files.
  * @returns The tool's logic.
  */
 export function createGetIndexReportTool(
   docService: IDocumentManagement,
-  config: { pageChecks: Pick<PageChecksConfig, "reportDir"> },
+  config: {
+    pageChecks: Pick<PageChecksConfig, "reportDir">;
+    librarian?: LibrarianConfig;
+  },
   env: NodeJS.ProcessEnv = process.env,
 ): GetIndexReportTool {
+  const librarian = config.librarian;
+  const contexts = hasChunkContextStore(docService)
+    ? {
+        countChunkContexts: (library: string, version: string) =>
+          docService.countChunkContexts(library, version),
+        hasAnswerModel: () =>
+          librarian === undefined
+            ? (getConnectionRegistry()?.answerSettings().model ?? "") !== ""
+            : effectiveAnswerSettings({ librarian }).model !== "",
+      }
+    : undefined;
   return new GetIndexReportTool(
     docService,
     new IndexReportFiles(resolveReportDir(config, env)),
+    contexts,
   );
 }

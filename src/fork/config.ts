@@ -8,6 +8,10 @@
  * `src/utils/config.ts`, which this file must not import.
  */
 import {
+  CHUNK_CONTEXT_DEFAULT_CONFIG,
+  chunkContextConfigSchema,
+} from "../chunkContext/config";
+import {
   CONNECTIONS_DEFAULT_CONFIG,
   connectionsConfigSchema,
 } from "../connections/config";
@@ -23,6 +27,7 @@ import { REFRESH_DEFAULT_CONFIG, refreshConfigSchema } from "../refresh/config";
 
 /** The defaults of every fork section, keyed by section. */
 export const FORK_DEFAULT_CONFIG = {
+  chunkContext: CHUNK_CONTEXT_DEFAULT_CONFIG,
   connections: CONNECTIONS_DEFAULT_CONFIG,
   decision: DECISION_DEFAULT_CONFIG,
   librarian: LIBRARIAN_DEFAULT_CONFIG,
@@ -34,6 +39,7 @@ export const FORK_DEFAULT_CONFIG = {
 
 /** The schema of every fork section, keyed by section, for `z.object()`. */
 export const forkConfigShape = {
+  chunkContext: chunkContextConfigSchema,
   connections: connectionsConfigSchema,
   decision: decisionConfigSchema,
   librarian: librarianConfigSchema,

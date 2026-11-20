@@ -74,6 +74,7 @@ Each run writes a report for its library version: an index run replaces the vers
 - for a crawl seeded from a sitemap, how many URLs the sitemap listed, how many were admitted to the crawl, how many of those were indexed, and each admitted URL that was not, with what happened to it;
 - how many pages were checked and not checked, or that the page check did not run;
 - how many pages and chunks contain text addressed to AI agents;
+- how many chunks of the version have a line of context (see below);
 - the pages the check left out, with the kind and both probabilities; the low-value pages; the failed and the empty pages; the URLs that answered "not found" (broken links, stale sitemap entries, pages a refresh removed).
 
 The report counts pages. A page the site publishes both as a Markdown file and as an HTML page is fetched twice and stored once; the report counts it once, with the check results and the marked chunks of the representation that is stored. A page with one representation left out by the check and the other kept counts as indexed.
@@ -97,6 +98,7 @@ Page limit: 54 discovered URLs were not fetched
 Sitemap: 720 URLs listed, 700 admitted, 687 indexed
 Page check: 693 pages checked, 0 not checked
 Text addressed to AI agents: 683 pages, 1,402 chunks. search_docs names the results that contain it.
+Context lines: 1,812 of 1,840 chunks
 
 Skipped by the page check (6):
 - https://supabase.com/docs/guides/self-hosting/auth/config: error page (0.43), worth indexing 0.07
@@ -110,6 +112,8 @@ Sitemap dates: used; 650 of 687 stored pages are dated, 602 not fetched
 ```
 
 `Last checked:` states the end of the last completed index or refresh run, with whole days since; a failed refresh does not move it. The refresh's `Pages` line lists in parentheses why pages were unchanged, each reason with a count above zero: `not modified` (the site's answer to the stored ETag), `same content` (the title and chunks equal the stored copy) and `not fetched` (the sitemap date lies before the stored copy). The `Sitemap dates` line of a refresh reads `used` or names why the dates were not used: `not used (full check)` when the last full check is older than `refresh.fullCheckDays`, `not used (turned off)` with `refresh.useSitemapDates: false`, and `not used (3 pages changed without a newer date at an earlier refresh)` after a contradiction. A refresh that counts contradictions adds `, 3 pages changed without a newer date: dates will not be used again`. [Refresh](refresh.md) explains the comparison, the dates and the schedule.
+
+`Context lines:` states how many chunks of the version have a [line of context](chunk-context.md), out of all its chunks. Unlike the rest of the report, the counts are read from the store when the report is requested: the lines are written in the background after the run, so the numbers rise while that pass runs. The line comes after the page check lines, or under `Last checked:` in a report with only a refresh run. It is shown when an answer model is configured or any chunk of the version has a line; a chunk the model left without a line counts as without one.
 
 Lines that do not apply are left out. Without a decision model the page check line reads `Page check: not run (no decision model configured)` and the agent-text line is left out; that line is also left out when the decision model was configured and checked no page. A skipped page of a refresh ends with `, stored copy kept`. A refresh's `Pages` line ends with `, <n> not found` when URLs without a stored page answered "not found". A report written before the reasons were counted has no parenthesis and no `Sitemap dates` line; its `Last checked:` date is taken from its completed runs. A library indexed before reports existed has none; the response says so, and one is written when the library is next indexed or refreshed.
 

@@ -526,6 +526,18 @@ Settings for the scheduled refresh of indexed library versions and for the sitem
 | `sitemapDateMarginHours` | `24` | A page is skipped only when its sitemap date lies at least this many hours before its stored copy, from 0 to 720. |
 | `fullCheckDays` | `30` | A refresh ignores sitemap dates and fetches every stored page when the last such full check is older than this many days, from 1 to 365. |
 
+### Chunk Context (`chunkContext`)
+
+Settings for the background pass that has the answer model (`librarian.model`) write one line of context per stored chunk, which becomes part of the chunk's embedding input. [Chunk Context](../guides/chunk-context.md) explains the line, when the pass runs and what it costs. The pass runs only with an answer model and with vector search. The variables are named `DOCS_MCP_CHUNK_CONTEXT_*`, such as `DOCS_MCP_CHUNK_CONTEXT_MAX_CONCURRENCY`.
+
+| Option | Default | Description |
+|:-------|:--------|:------------|
+| `maxConcurrency` | `2` | Requests to the answer model in flight at the same time, from 0 to 16. `0` turns the pass off. Keep it below the model server's slots, so that `search_docs` answers have capacity while lines are written. |
+| `timeoutMs` | `300000` | Deadline of one request (ms), from 5000 to 1800000. A request that misses it leaves its chunks without a line. |
+| `retryAfterMs` | `60000` | After a failed or late request, the pass waits this long (ms), from 0 to 3600000, and then continues with the next part of the library. |
+| `maxOutputTokens` | `4000` | Most tokens in one reply, from 500 to 32000. One reply carries up to 40 lines. |
+| `startupDelayMinutes` | `5` | Wait after the server starts before libraries indexed earlier are queued (minutes), from 0 to 1440. Decimals are allowed. |
+
 ### Model Connections (`connections`)
 
 | Option | Default | Description |

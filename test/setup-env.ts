@@ -28,6 +28,10 @@ afterAll(() => {
 // scheduler set the interval themselves.
 process.env.DOCS_MCP_REFRESH_INTERVAL_HOURS = '0'
 
+// Fork: no test server writes context lines in the background; tests that need
+// the writer set the concurrency themselves.
+process.env.DOCS_MCP_CHUNK_CONTEXT_MAX_CONCURRENCY = '0'
+
 // Globally auto-mock the logger so all tests get vi.fn() spies for logger.*
 // methods (needed for `expect(logger.x).toHaveBeenCalled(...)` assertions).
 // Runtime output is already silenced separately by `silent: 'passed-only'`
