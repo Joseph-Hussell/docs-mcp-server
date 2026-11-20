@@ -1,0 +1,24 @@
+# Documentation this project relies on, indexed in Grounded Docs.
+# Recipes only: each entry is what scrape_docs needs to index the same docs again.
+libraries:
+  - library: prisma
+    version: 5.22.0
+    packages: [prisma, "@prisma/client"]
+    url: https://www.prisma.io/docs/
+    scope: subpages
+    maxPages: 1000
+    maxDepth: 10
+  - library: fastify
+    version: 5.2.0
+    packages: [fastify]
+    url: https://fastify.dev/docs/v5.2.x/
+    scope: subpages
+    maxPages: 300
+    maxDepth: 10
+  - library: axios
+    packages: [axios]
+    url: https://axios-http.com/docs/intro
+    scope: hostname
+    maxPages: 200
+    maxDepth: 10
+    includePatterns: ["/\\/docs\\//"]

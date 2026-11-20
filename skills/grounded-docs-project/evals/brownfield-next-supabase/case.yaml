@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: brownfield-next-supabase
+expected_outcome: |
+  Inventories the repo, keeps the libraries the code uses (zod included, tooling and small utilities left out), finds supabase and supabase-js already indexed, maps the rest to their docs with page estimates, asks once for the whole list, and plans crawls with explicit limits, library descriptions and a docs-sources.yaml.
+context:
+  scaffold_script: place-files.sh

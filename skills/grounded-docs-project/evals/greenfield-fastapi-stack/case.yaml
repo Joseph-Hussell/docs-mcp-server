@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: greenfield-fastapi-stack
+expected_outcome: |
+  Builds the list from the stated stack (FastAPI, Pydantic, SQLAlchemy 2, PostgreSQL 17, Celery, Redis, Fly.io), indexes versioned trees under version labels (PostgreSQL 17, SQLAlchemy 2.0) and platform docs unversioned, asks once, sets explicit limits, and says versions are revisited once a lockfile exists.
+context:
+  scaffold_script: place-files.sh

@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: manifest-behind-dependencies
+expected_outcome: |
+  Reads the existing docs-sources.yaml, finds prisma upgraded to 6.x (only 5.22.0 indexed), stripe new, axios gone, fastify stale; plans a 6.x prisma crawl beside 5.22.0, a stripe crawl, a refresh of fastify, leaves axios on the server and asks about its entry, and updates the manifest without dates.
+context:
+  scaffold_script: place-files.sh
