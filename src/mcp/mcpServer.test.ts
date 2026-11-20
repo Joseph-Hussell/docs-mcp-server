@@ -20,6 +20,7 @@ import type { DecisionClient } from "../decision/types";
 import type { LibrarianAnswerer } from "../librarian/LibrarianAnswerer";
 import { type AnswerStage, LibrarianSearchTool } from "../librarian/LibrarianSearchTool";
 import { type LibrarianAnswer, LibrarianUnavailableError } from "../librarian/types";
+import { recordKeywordFallback } from "../queryEmbedding";
 import { VersionAlreadyExistsError } from "../store/errors";
 import { telemetry } from "../telemetry";
 import type { AppConfig } from "../utils/config";
@@ -359,6 +360,8 @@ describe("search_docs ranking", () => {
     `\n${separator}\nResult 2: https://docs.example.com/b\n\nbeta\n`;
   const upstreamEmptyText =
     "No results found for 'branches' in neon. Try to use a different or more general query.";
+  const keywordNote =
+    "NOTE: Keyword search only: the embedding model could not be reached. Results can miss pages that use other words than the query.\n";
 
   /** Calls search_docs on a server whose ranking wrapper uses `ranker`. */
   async function searchWith(
@@ -421,6 +424,28 @@ describe("search_docs ranking", () => {
     expect(rank).not.toHaveBeenCalled();
     expect(mockTools.search.execute).toHaveBeenCalledWith(
       expect.objectContaining({ limit: 5 }),
+    );
+  });
+
+  it("puts the mode line and the keyword note before the result blocks after a fallback", async () => {
+    vi.mocked(mockTools.search.execute).mockImplementationOnce(async () => {
+      recordKeywordFallback("the embedding model could not be reached");
+      return twoResults;
+    });
+
+    expect(await searchWith(null, { library: "neon", query: "branches" })).toBe(
+      `MODE: search-order\n${keywordNote}${upstreamText}`,
+    );
+  });
+
+  it("puts the keyword note before the no-results line after a fallback", async () => {
+    vi.mocked(mockTools.search.execute).mockImplementationOnce(async () => {
+      recordKeywordFallback("the embedding model could not be reached");
+      return { results: [] };
+    });
+
+    expect(await searchWith(null, { library: "neon", query: "branches" })).toBe(
+      `MODE: search-order\n${keywordNote}${upstreamEmptyText}`,
     );
   });
 
@@ -488,6 +513,7 @@ describe("search_docs answers", () => {
     write: () => Promise<LibrarianAnswer>,
     answerProbability?: number,
     args: Record<string, unknown> = {},
+    keywordFallback?: string,
   ) {
     const writeFn = vi.fn(write);
     const answerStage: AnswerStage = {
@@ -513,7 +539,12 @@ describe("search_docs answers", () => {
       rankedSearch,
       librarianSearch: new LibrarianSearchTool(rankedSearch, () => answerStage),
     } as McpServerTools;
-    vi.mocked(mockTools.search.execute).mockResolvedValueOnce(twoResults);
+    vi.mocked(mockTools.search.execute).mockImplementationOnce(async () => {
+      if (keywordFallback !== undefined) {
+        recordKeywordFallback(keywordFallback);
+      }
+      return twoResults;
+    });
     const client = await connectClient(createMcpServerFactory(tools, mockConfig)());
     const result = await client.callTool({
       name: "search_docs",
@@ -533,6 +564,21 @@ describe("search_docs answers", () => {
     const { text } = await searchWith(async () => answer);
 
     expect(text).toBe(`MODE: answer\n\n${answerText}`);
+  });
+
+  it("puts the keyword note in the header of an answer after a fallback", async () => {
+    const { text } = await searchWith(
+      async () => answer,
+      undefined,
+      {},
+      "the embedding model could not be reached",
+    );
+
+    expect(text).toBe(
+      "MODE: answer\n" +
+        "NOTE: Keyword search only: the embedding model could not be reached. Results can miss pages that use other words than the query.\n" +
+        `\n${answerText}`,
+    );
   });
 
   it("keeps the verdict line of a ranked answer", async () => {

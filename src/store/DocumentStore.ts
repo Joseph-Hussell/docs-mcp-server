@@ -2,6 +2,7 @@ import { statSync } from "node:fs";
 import type { Embeddings } from "@langchain/core/embeddings";
 import Database, { type Database as DatabaseType } from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
+import { QueryEmbedder } from "../queryEmbedding";
 import type { ScrapeResult, ScraperOptions } from "../scraper/types";
 import { withoutRunOnlyOptions } from "../scraper/types";
 import { type AppConfig, isVectorDimensionExplicit } from "../utils/config";
@@ -218,6 +219,7 @@ export class DocumentStore {
   private modelDimension: number | null = null;
   private readonly embeddingConfig?: EmbeddingModelConfig | null;
   private isVectorSearchEnabled: boolean = false;
+  private readonly queryEmbedder: QueryEmbedder;
 
   /**
    * Returns the active embedding configuration if vector search is enabled,
@@ -361,6 +363,7 @@ export class DocumentStore {
     this.embeddingBatchSize = this.config.embeddings.batchSize;
     this.embeddingBatchChars = this.config.embeddings.batchChars;
     this.embeddingInitTimeoutMs = this.config.embeddings.initTimeoutMs;
+    this.queryEmbedder = new QueryEmbedder(this.config.queryEmbedding);
 
     // Only establish database connection in constructor
     this.db = new Database(dbPath);
@@ -2690,12 +2693,18 @@ export class DocumentStore {
 
       const { id: versionId, library_id: libraryId } = versionRow;
 
-      if (this.isVectorSearchEnabled && this.embeddings !== null) {
+      // Fork: a query that cannot be embedded takes the full-text branch.
+      const queryEmbedding =
+        this.isVectorSearchEnabled && this.embeddings !== null
+          ? await this.queryEmbedder.embed(
+              this.embeddings,
+              applyEmbeddingTemplate(this.config.embeddings.queryTemplate, query),
+            )
+          : null;
+
+      if (queryEmbedding?.ok) {
         // Hybrid search: vector + full-text search with RRF ranking
-        const rawEmbedding = await this.embeddings.embedQuery(
-          applyEmbeddingTemplate(this.config.embeddings.queryTemplate, query),
-        );
-        const embedding = this.padVector(rawEmbedding);
+        const embedding = this.padVector(queryEmbedding.vector);
 
         // Apply overfetch factor to both vector and FTS searches for better recall
         const overfetchLimit = Math.max(1, limit * this.searchOverfetchFactor);

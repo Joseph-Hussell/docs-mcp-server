@@ -12,6 +12,7 @@ import {
   type MockedFunction,
   vi,
 } from "vitest";
+import { withRetrievalScope } from "../queryEmbedding";
 import type { ScrapeResult } from "../scraper/types";
 import type { Chunk } from "../splitter/types";
 import { type AppConfig, loadConfig, markVectorDimensionSource } from "../utils/config";
@@ -574,6 +575,68 @@ describe("DocumentStore - With Embeddings", () => {
     });
   });
 
+  describe("Keyword fallback", () => {
+    beforeEach(async () => {
+      vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+      await store.addDocuments(
+        "fallback",
+        "1.0.0",
+        1,
+        createScrapeResult(
+          "Branching",
+          "https://example.com/branching",
+          "Create a branch from the main database",
+        ),
+      );
+    });
+
+    afterEach(() => {
+      vi.mocked(logger.warn).mockRestore();
+    });
+
+    it("returns the full-text match and records the fallback when the query cannot be embedded", async () => {
+      vi.mocked(embeddingsOf(store).embedQuery).mockRejectedValue(
+        new Error("connect ECONNREFUSED 127.0.0.1:8080"),
+      );
+
+      const { value, keywordFallback } = await withRetrievalScope(() =>
+        store.findByContent("fallback", "1.0.0", "branch", 5),
+      );
+
+      expect(value.map((r) => r.url)).toEqual(["https://example.com/branching"]);
+      expect(value[0].vec_rank).toBeUndefined();
+      expect(keywordFallback).toBe("the embedding model could not be reached");
+    });
+
+    it("makes no embedding request for a search during the pause", async () => {
+      const embedQuery = vi.mocked(embeddingsOf(store).embedQuery);
+      embedQuery.mockRejectedValue(new Error("connect ECONNREFUSED 127.0.0.1:8080"));
+      await store.findByContent("fallback", "1.0.0", "branch", 5);
+      embedQuery.mockClear();
+
+      const results = await store.findByContent("fallback", "1.0.0", "branch", 5);
+
+      expect(embedQuery).not.toHaveBeenCalled();
+      expect(results.map((r) => r.url)).toEqual(["https://example.com/branching"]);
+    });
+
+    it("searches hybrid and records no fallback when the query is embedded", async () => {
+      const { value } = await withRetrievalScope(async () =>
+        // Capturing the hybrid query's own CTE proves the hybrid path ran.
+        queryPlanOf(store, "fts_scores AS MATERIALIZED", () =>
+          store.findByContent("fallback", "1.0.0", "branch", 5),
+        ),
+      );
+      const { keywordFallback } = await withRetrievalScope(() =>
+        store.findByContent("fallback", "1.0.0", "branch", 5),
+      );
+
+      expect(value.result.map((r) => r.url)).toEqual(["https://example.com/branching"]);
+      expect(value.result[0].vec_rank).toBe(1);
+      expect(keywordFallback).toBeNull();
+    });
+  });
+
   describe("Embedding Batch Processing", () => {
     let mockEmbedDocuments: MockedFunction<Embeddings["embedDocuments"]>;
 
@@ -1109,6 +1172,15 @@ describe("DocumentStore - Without Embeddings (FTS-only)", () => {
 
     it("returns nothing for an empty query", async () => {
       expect(await store.findByContent("testlib", "1.0.0", "", 5)).toEqual([]);
+    });
+
+    it("records no keyword fallback, since it has no embedding model", async () => {
+      const { value, keywordFallback } = await withRetrievalScope(() =>
+        store.findByContent("testlib", "1.0.0", "React hooks", 5),
+      );
+
+      expect(value.map((r) => r.url)).toEqual(["https://example.com/react-hooks"]);
+      expect(keywordFallback).toBeNull();
     });
   });
 

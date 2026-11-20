@@ -833,6 +833,45 @@ describe("decision settings", () => {
   });
 });
 
+describe("queryEmbedding settings", () => {
+  it("defaults to a 10 s deadline and a 30 s pause", () => {
+    expect(loadWithoutFile().queryEmbedding).toEqual({
+      timeoutMs: 10000,
+      retryAfterMs: 30000,
+    });
+  });
+
+  it("reads each queryEmbedding setting from a variable named after its path", () => {
+    const cases: Array<
+      [name: string, value: string, setting: string, expected: unknown]
+    > = [
+      ["DOCS_MCP_QUERY_EMBEDDING_TIMEOUT_MS", "2500", "queryEmbedding.timeoutMs", 2500],
+      ["DOCS_MCP_QUERY_EMBEDDING_RETRY_AFTER_MS", "0", "queryEmbedding.retryAfterMs", 0],
+    ];
+
+    for (const [name, value, setting, expected] of cases) {
+      vi.stubEnv(name, value);
+      expect
+        .soft(getConfigValue(loadWithoutFile(), setting), `${name}=${value}`)
+        .toEqual(expected);
+      vi.stubEnv(name, undefined);
+    }
+  });
+
+  it("fails loading on a queryEmbedding setting outside its range", () => {
+    const cases: Array<[name: string, value: string]> = [
+      ["DOCS_MCP_QUERY_EMBEDDING_TIMEOUT_MS", "0"],
+      ["DOCS_MCP_QUERY_EMBEDDING_RETRY_AFTER_MS", "-1"],
+    ];
+
+    for (const [name, value] of cases) {
+      vi.stubEnv(name, value);
+      expect.soft(() => loadWithoutFile(), `${name}=${value}`).toThrow();
+      vi.stubEnv(name, undefined);
+    }
+  });
+});
+
 describe("connections settings", () => {
   it("lets the model connections page edit by default", () => {
     expect(loadWithoutFile().connections).toEqual({ editable: true });

@@ -3,6 +3,7 @@
  * (whose search wrappers take their stages from it) and the API (whose
  * procedures view, test, save and clear the connections).
  */
+import { setQueryEmbeddingListener } from "../queryEmbedding";
 import type { IDocumentManagement } from "../store/trpc/interfaces";
 import type { AppConfig } from "../utils/config";
 import { logger } from "../utils/logger";
@@ -32,7 +33,8 @@ let registry: ConnectionRegistry | undefined;
 export function getConnectionRegistry(): ConnectionRegistry | undefined;
 /**
  * Returns the process's registry, creating it on the first call. Later calls
- * return the same registry and ignore their arguments.
+ * return the same registry and ignore their arguments. The created registry
+ * receives the outcomes of query embeddings as the embedding connection's state.
  * @param config The configuration loaded at start.
  * @param deps What the registry needs; see {@link createRegistryDeps}.
  * @returns The registry.
@@ -46,8 +48,11 @@ export function getConnectionRegistry(
   deps?: RegistryDeps,
 ): ConnectionRegistry | undefined {
   if (registry === undefined && config !== undefined && deps !== undefined) {
-    registry = new ConnectionRegistry(config, deps);
+    const created = new ConnectionRegistry(config, deps);
+    registry = created;
     warnOnMismatchedTemplates(config);
+    // Searches report the query embedding's outcomes as the embedding connection's state.
+    setQueryEmbeddingListener((outcome) => created.report("embedding", outcome));
   }
   return registry;
 }

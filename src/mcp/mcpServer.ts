@@ -531,7 +531,7 @@ function createMcpServerInstance(
         if (result.answer) {
           // A blank line separates the header from the answer, as from result blocks.
           return createResponse(
-            `${rankingHeader(result.report, { answered: true })}\n${serializeAnswer(result.answer)}`,
+            `${rankingHeader(result.report, { answered: true, retrievalNote: result.retrievalNote })}\n${serializeAnswer(result.answer)}`,
           );
         }
 
@@ -544,13 +544,17 @@ ${r.content}\n`,
         );
 
         if (formattedResults.length === 0) {
+          // Empty without a fallback, so that response is unchanged.
           return createResponse(
-            `No results found for '${query}' in ${library}. Try to use a different or more general query.`,
+            rankingHeader(undefined, { retrievalNote: result.retrievalNote }) +
+              `No results found for '${query}' in ${library}. Try to use a different or more general query.`,
           );
         }
         return createResponse(
-          rankingHeader(result.report, { note: result.answerNote }) +
-            formattedResults.join(""),
+          rankingHeader(result.report, {
+            note: result.answerNote,
+            retrievalNote: result.retrievalNote,
+          }) + formattedResults.join(""),
         );
       } catch (error) {
         return createError(error);

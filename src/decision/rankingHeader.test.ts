@@ -67,6 +67,57 @@ describe("rankingHeader", () => {
     );
   });
 
+  it("puts the retrieval note after the verdict lines of a ranked report", () => {
+    expect(
+      rankingHeader(
+        { mode: "ranked", verdict: "no", answerProbability: 0.07 },
+        { retrievalNote: "Keyword search only: down." },
+      ),
+    ).toBe(
+      "MODE: ranked\n" +
+        "ANSWER_IN_SOURCES: no (0.07)\n" +
+        "NOTE: These are the closest matches; they probably do not answer the question.\n" +
+        "NOTE: Keyword search only: down.\n",
+    );
+  });
+
+  it("puts the retrieval note before the decision stage's and the answer note", () => {
+    expect(
+      rankingHeader(
+        {
+          mode: "search-order",
+          note: "Results are in search order: the decision model is down.",
+        },
+        {
+          note: "A written answer was unavailable: down.",
+          retrievalNote: "Keyword search only: down.",
+        },
+      ),
+    ).toBe(
+      "MODE: search-order\n" +
+        "NOTE: Keyword search only: down.\n" +
+        "NOTE: Results are in search order: the decision model is down.\n" +
+        "NOTE: A written answer was unavailable: down.\n",
+    );
+  });
+
+  it("puts the retrieval note after the verdict line of an answer", () => {
+    expect(
+      rankingHeader(
+        { mode: "ranked", verdict: "yes", answerProbability: 0.934 },
+        { answered: true, retrievalNote: "Keyword search only: down." },
+      ),
+    ).toBe(
+      "MODE: answer\nANSWER_IN_SOURCES: yes (0.93)\nNOTE: Keyword search only: down.\n",
+    );
+  });
+
+  it("states search order and the retrieval note without a report", () => {
+    expect(
+      rankingHeader(undefined, { retrievalNote: "Keyword search only: down." }),
+    ).toBe("MODE: search-order\nNOTE: Keyword search only: down.\n");
+  });
+
   it("puts the decision stage's note before the answer note", () => {
     expect(
       rankingHeader(

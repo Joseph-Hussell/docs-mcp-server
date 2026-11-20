@@ -4,12 +4,14 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { keywordFallbackNote, recordKeywordFallback } from "../queryEmbedding";
 import { LibraryNotFoundInStoreError } from "../store/errors";
 import type { StoreSearchResult } from "../store/types";
 import type { SearchTool, SearchToolOptions } from "../tools/SearchTool";
 import type { DecisionRanker, RankOutcome } from "./DecisionRanker";
 import {
   type DecisionStage,
+  type RankedSearchResult,
   type RankedSearchSettings,
   RankedSearchTool,
 } from "./RankedSearchTool";
@@ -330,6 +332,59 @@ describe("RankedSearchTool", () => {
     await tool.execute(request);
 
     expect(onOutcome, "while paused").not.toHaveBeenCalled();
+  });
+
+  it("sets the retrieval note when the search fell back, on every path", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const reason = "the embedding model could not be reached";
+    const note = keywordFallbackNote(reason);
+    /** A search that records a keyword fallback, as the store does. */
+    const fallingBack = () => {
+      const search = fakeSearch();
+      search.execute.mockImplementation(async (options: SearchToolOptions) => {
+        recordKeywordFallback(reason);
+        return { results: results(Math.min(options.limit ?? 5, 100)) };
+      });
+      return search.tool;
+    };
+    const failing = stageOf(failingRanker(new DecisionUnavailableError("down")).ranker);
+    const pausedTool = new RankedSearchTool(fallingBack(), () => failing);
+    await pausedTool.execute(request);
+    const cases: Array<[label: string, run: () => Promise<RankedSearchResult>]> = [
+      [
+        "no stage",
+        () => new RankedSearchTool(fallingBack(), () => null).execute(request),
+      ],
+      ["paused stage", () => pausedTool.execute(request)],
+      [
+        "ranked",
+        () =>
+          new RankedSearchTool(fallingBack(), () => stageOf(fakeRanker().ranker)).execute(
+            request,
+          ),
+      ],
+      [
+        "failed stage",
+        () => new RankedSearchTool(fallingBack(), () => failing).execute(request),
+      ],
+    ];
+
+    for (const [label, run] of cases) {
+      const result = await run();
+
+      expect.soft(result.retrievalNote, label).toBe(note);
+      expect.soft(result.results, label).toHaveLength(5);
+    }
+  });
+
+  it("sets no retrieval note when the search did not fall back", async () => {
+    const stage = stageOf(fakeRanker().ranker);
+
+    const result = await new RankedSearchTool(fakeSearch().tool, () => stage).execute(
+      request,
+    );
+
+    expect(result).not.toHaveProperty("retrievalNote");
   });
 
   it("returns the results when the outcome listener throws", async () => {

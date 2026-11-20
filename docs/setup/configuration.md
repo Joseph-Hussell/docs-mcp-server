@@ -414,6 +414,15 @@ Settings for generating vector embeddings. [Embedding Models](../guides/embeddin
 | `queryTemplate` | `""` | Template for the text of a search query sent to the embedding model, with `{text}` where the query goes. Empty sends the query unchanged. See [Task Prefixes](../guides/embedding-models.md#task-prefixes). |
 | `documentTemplate` | `""` | Template for the text of each indexed chunk sent to the embedding model, with `{text}` where the chunk goes. Empty sends the chunk unchanged. Re-index libraries after changing it. |
 
+### Query Embedding (`queryEmbedding`)
+
+Settings for embedding the query of a search. When the query cannot be embedded, the search returns full-text (keyword) results instead of failing, and `search_docs` says so in its header. [Keyword Results When the Embedding Model Is Down](../guides/model-connections.md#keyword-results-when-the-embedding-model-is-down) describes the behavior.
+
+| Option | Default | Description |
+|:-------|:--------|:------------|
+| `timeoutMs` | `10000` | Deadline for embedding a search query (ms), a positive integer. When it passes, the search returns keyword results. Independent of `embeddings.requestTimeoutMs`, which applies to indexing. |
+| `retryAfterMs` | `30000` | After a failed query embedding, searches skip the embedding model for this long (ms) and return keyword results at once. `0` tries the model on every search. |
+
 ### Search (`search`)
 
 Settings for the hybrid search ranking.

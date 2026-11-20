@@ -4,6 +4,8 @@
  * verdict on whether the results contain the answer. The stage fails open: any
  * failure returns search order with a note and pauses the stage for a while.
  */
+
+import { keywordFallbackNote, withRetrievalScope } from "../queryEmbedding";
 import type {
   SearchTool,
   SearchToolOptions,
@@ -45,6 +47,8 @@ export interface RankedSearchResult extends SearchToolResult {
    * when the search returned no results.
    */
   report?: RankingReport;
+  /** Set when the search fell back to keyword results: the note text. */
+  retrievalNote?: string;
 }
 
 /** Settings of the wrapper; see the `decision` configuration section. */
@@ -127,10 +131,21 @@ export class RankedSearchTool {
    * Searches and, when a decision model is configured and `ranking` is not `off`,
    * re-orders the results with it.
    * @param options The search options and `ranking`.
-   * @returns At most `limit` results and, when the stage ran, its report.
+   * @returns At most `limit` results, the stage's report when it ran, and the
+   *   retrieval note when the search fell back to keyword results.
    * @throws Whatever `SearchTool.execute` throws.
    */
   async execute(options: RankedSearchOptions): Promise<RankedSearchResult> {
+    const { value, keywordFallback } = await withRetrievalScope(() =>
+      this.searchAndRank(options),
+    );
+    return keywordFallback === null
+      ? value
+      : { ...value, retrievalNote: keywordFallbackNote(keywordFallback) };
+  }
+
+  /** The search and the decision stage, run inside the retrieval scope of `execute`. */
+  private async searchAndRank(options: RankedSearchOptions): Promise<RankedSearchResult> {
     const { ranking = "auto", ...searchOptions } = options;
     const stage = this.getStage();
     // An invalid limit goes to SearchTool as given, so the caller gets its error.

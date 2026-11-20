@@ -61,6 +61,21 @@ Gateways such as LiteLLM or OpenRouter connect through the third choice. **Extra
 
 The decision and answer states also change while `search_docs` runs: a lookup that falls back to search order, or returns results without an answer because of a failure, marks the model as not working.
 
+The embedding state follows searches the same way. A search whose query cannot be embedded marks the embedding model as not working, with the time and the reason; the next search that obtains an embedding marks it as working. Searches during the pause after a failure send no request and leave the state as it is. In a server that hands its work to a separate worker, the searches run in the worker, and the embedding state does not follow them.
+
+### Keyword Results When the Embedding Model Is Down
+
+A search embeds its query before it looks anything up. When the embedding model's server cannot be reached, answers with an error, or does not answer within `queryEmbedding.timeoutMs` (10 seconds by default), the search returns full-text (keyword) results instead of failing. For `queryEmbedding.retryAfterMs` afterwards (30 seconds by default), searches skip the embedding model and answer at once from the full-text index; the search after that tries the model again. The server logs one warning per failure. Indexing still needs the embedding model. [Configuration](../setup/configuration.md#query-embedding-queryembedding) lists both settings.
+
+A `search_docs` response built from keyword results says so in its header, with the reason, whether or not a decision or answer model is connected:
+
+```
+MODE: search-order
+NOTE: Keyword search only: the embedding model could not be reached. Results can miss pages that use other words than the query.
+```
+
+The reason is one of `the embedding model could not be reached`, `the embedding model's server answered with HTTP <status>` and `the embedding model did not answer within <n> ms`; it never contains text from the model's server. With a decision model, the note follows the `ANSWER_IN_SOURCES:` line; with a written answer, it follows `MODE: answer`. When the keyword search finds nothing, the note comes before the "No results found" line. An index without an embedding model searches full text as always, and its responses carry no note. The CLI `search` command and the web UI search return keyword results the same way, without the note.
+
 ## What a Test Checks
 
 A failed request reports its HTTP status. It also reports the server's own error message, cut to 300 characters, when the response has one of the two common error formats (`{"error":{"message":…}}`, or vLLM's `{"object":"error","message":…}`). Nothing else of a response is shown.

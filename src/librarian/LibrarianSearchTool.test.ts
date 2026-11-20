@@ -11,6 +11,7 @@ import type {
 import type { AnswerInput, LibrarianAnswerer } from "./LibrarianAnswerer";
 import {
   type AnswerStage,
+  type LibrarianSearchResult,
   type LibrarianSearchSettings,
   LibrarianSearchTool,
 } from "./LibrarianSearchTool";
@@ -53,6 +54,7 @@ function fakeRanked(result: Partial<RankedSearchResult> & { count?: number } = {
   const execute = vi.fn(async (options: RankedSearchOptions) => ({
     results: result.results ?? results(result.count ?? 10).slice(0, options.limit ?? 5),
     ...(result.report ? { report: result.report } : {}),
+    ...(result.retrievalNote ? { retrievalNote: result.retrievalNote } : {}),
   }));
   return { ranked: { execute } as unknown as RankedSearchTool, execute };
 }
@@ -345,6 +347,39 @@ describe("LibrarianSearchTool", () => {
     await tool.execute(OPTIONS);
 
     expect(onOutcome, "while paused").not.toHaveBeenCalled();
+  });
+
+  it("keeps the retrieval note of the search on every path", async () => {
+    const retrievalNote =
+      "Keyword search only: the embedding model could not be reached.";
+    const ranked = () => fakeRanked({ retrievalNote }).ranked;
+    const down = fakeStage(async () => {
+      throw new LibrarianUnavailableError("down");
+    }).stage;
+    const pausedTool = new LibrarianSearchTool(ranked(), () => down);
+    await pausedTool.execute(OPTIONS);
+    const cases: Array<[label: string, run: () => Promise<LibrarianSearchResult>]> = [
+      [
+        "pass-through",
+        () => new LibrarianSearchTool(ranked(), () => null).execute(OPTIONS),
+      ],
+      ["paused", () => pausedTool.execute(OPTIONS)],
+      [
+        "answered",
+        () =>
+          new LibrarianSearchTool(
+            ranked(),
+            () => fakeStage(async () => ANSWER).stage,
+          ).execute(OPTIONS),
+      ],
+      ["failed", () => new LibrarianSearchTool(ranked(), () => down).execute(OPTIONS)],
+    ];
+
+    for (const [label, run] of cases) {
+      const result = await run();
+
+      expect.soft(result.retrievalNote, label).toBe(retrievalNote);
+    }
   });
 
   it("returns the answer when the outcome listener throws", async () => {

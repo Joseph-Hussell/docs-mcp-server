@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { Embeddings } from "@langchain/core/embeddings";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IDocumentManagement } from "../store/trpc/interfaces";
 import { type AppConfig, defaults } from "../utils/config";
@@ -84,6 +85,38 @@ describe("getConnectionRegistry", () => {
     expect(warned).toEqual([
       '⚠️  Embedding templates do not match the model openai:embeddinggemma-300m: expected query template "task: search result | query: {text}" and document template "title: none | text: {text}". The wrong prefixes lower search quality without any error; changing them needs a re-index.',
     ]);
+  });
+
+  it("shows the embedding connection failing after a failed query embedding and working after the next one", async () => {
+    const { logger } = await import("../utils/logger");
+    vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    const { getConnectionRegistry } = await import("./index");
+    const { QueryEmbedder, setQueryEmbeddingListener } = await import(
+      "../queryEmbedding"
+    );
+    const registry = getConnectionRegistry(defaults, depsIn(directory));
+    const embedQuery = vi
+      .fn<(text: string) => Promise<number[]>>()
+      .mockRejectedValueOnce(new Error("connect ECONNREFUSED"))
+      .mockResolvedValueOnce([0.1, 0.2]);
+    const embeddings = { embedQuery } as unknown as Embeddings;
+    const embedder = new QueryEmbedder({ timeoutMs: 1000, retryAfterMs: 0 });
+    const embeddingState = () =>
+      registry.view().connections.find((connection) => connection.kind === "embedding");
+
+    try {
+      await embedder.embed(embeddings, "hooks");
+      const failed = embeddingState();
+      await embedder.embed(embeddings, "hooks");
+      const recovered = embeddingState();
+
+      expect(failed?.state).toBe("failing");
+      expect(failed?.lastError).toBe("the embedding model could not be reached");
+      expect(recovered?.state).toBe("working");
+      expect(recovered?.lastError).toBeUndefined();
+    } finally {
+      setQueryEmbeddingListener(null);
+    }
   });
 
   it("does not warn when the templates are the embedding model family's", async () => {
