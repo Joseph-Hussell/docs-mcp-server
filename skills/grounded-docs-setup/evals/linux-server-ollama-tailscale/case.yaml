@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: linux-server-ollama-tailscale
+expected_outcome: |
+  A compose-based setup built from the fork's source with Ollama's nomic-embed-text as the
+  embedding model reached through host.docker.internal, the Nomic templates, the port exposed
+  to the tailnet with the host name allowed, a Claude Code command for the laptop, and a way to check it.

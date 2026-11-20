@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: add-answers-one-gpu
+expected_outcome: |
+  Weighs a local answer model against Claude on one 12 GB card that the decision model also needs,
+  gives the .env lines for the decision model and the answer model, and states the costs: per-question
+  API cost, the context-line pass per library (tokens and time), and the effect on answer speed.

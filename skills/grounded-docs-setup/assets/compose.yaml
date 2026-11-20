@@ -1,0 +1,48 @@
+# Grounded Docs: one container that serves the MCP endpoint (/mcp), the web UI with
+# the Models page, and runs indexing jobs, the refresh schedule and context lines.
+#
+# Layout (see SKILL.md):
+#   grounded-docs/
+#   ├── compose.yaml        <- this file
+#   ├── .env                <- from env.example; holds model addresses and keys
+#   └── docs-mcp-server/    <- a clone of the fork, at the commit you want to run
+#
+# Start:   docker compose up -d --build
+# Logs:    docker compose logs -f grounded-docs
+# Update:  git -C docs-mcp-server pull (or check out another commit), then docker compose up -d --build
+
+services:
+  grounded-docs:
+    build:
+      context: ./docs-mcp-server
+      dockerfile: Dockerfile
+    # A local name, so the build is never mistaken for an image pulled from a registry.
+    image: grounded-docs:local
+    container_name: grounded-docs
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      # Reachable from this machine only. To reach it from other machines, read
+      # "Reaching the server from other machines" in SKILL.md before changing this.
+      - "127.0.0.1:6280:6280"
+    volumes:
+      - grounded-docs-data:/data      # the index (documents.db)
+      - grounded-docs-config:/config  # config.yaml, saved model connections, index reports
+    extra_hosts:
+      # Lets the container reach model servers running on this machine as
+      # http://host.docker.internal:<port> (needed on Linux; harmless elsewhere).
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:6280/api/ping').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+volumes:
+  grounded-docs-data:
+  grounded-docs-config:

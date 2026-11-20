@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: restarts-after-embedding-change
+expected_outcome: |
+  Explains that the server refuses to start until the model change is confirmed, gives the one-time
+  confirmation setting and its removal, the container-reachable address for llama.cpp, the
+  EmbeddingGemma templates, and that every library must be indexed again (vectors are deleted,
+  keyword search keeps working).
