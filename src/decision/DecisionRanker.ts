@@ -4,9 +4,10 @@
  *
  * Two steps. The first cut grades every candidate alone with a four-level score
  * question, several requests in flight. The pick reads the best `keep` together
- * with a choice question (which source answers best) and a yes/no question (is
- * the answer in the sources) in one request. The first cut is skipped when there
- * are no more candidates than `keep`.
+ * with a choice question (which source answers best) and two yes/no questions
+ * (is the answer in the sources, do they answer every part of the question) in
+ * one request. The first cut is skipped when there are no more candidates than
+ * `keep`.
  */
 import type { StoreSearchResult } from "../store/types";
 import type { DecisionAnswer, DecisionClient, DecisionQuestion } from "./types";
@@ -42,6 +43,16 @@ export const ENOUGH_QUESTION: DecisionQuestion = {
   yes: "The answer is in the sources",
   no: "The answer is not in the sources",
 };
+/**
+ * The pick's yes/no question: whether the sources answer every part of the
+ * question. Reported only; nothing decides on its answer.
+ */
+export const COMPLETE_QUESTION: DecisionQuestion = {
+  type: "yesno",
+  instructions: "The sources answer every part of the question.",
+  yes: "Every part is answered",
+  no: "Some part is not answered",
+};
 
 /** Settings of the two steps; see the `decision` configuration section. */
 export interface RankerSettings {
@@ -67,6 +78,12 @@ export interface RankOutcome {
    * no candidates. Reported only; nothing decides on it.
    */
   bestProbability: number;
+  /**
+   * Probability that the candidates read in the pick answer every part of the
+   * question. Undefined with no candidates and when the decision model gave no
+   * usable answer to {@link COMPLETE_QUESTION}. Reported only; nothing decides on it.
+   */
+  completeProbability?: number;
 }
 
 /** Ranks search results with a decision model. */
@@ -89,8 +106,9 @@ export class DecisionRanker {
    * @param candidates Search results, in search order. Each is ranked on its own;
    *   results from the same page are not merged.
    * @param signal Aborts every request; no new request starts once it is aborted.
-   * @returns Every candidate, best first, the answer probability and the choice
-   *   probability of the first candidate.
+   * @returns Every candidate, best first, the answer probability, the choice
+   *   probability of the first candidate and, when the decision model answered
+   *   it, the probability that every part of the question is answered.
    * @throws The client's errors, unchanged.
    */
   async rank(
@@ -143,7 +161,8 @@ export class DecisionRanker {
 
   /**
    * Reads the kept candidates together; orders them by the choice probabilities
-   * and returns the probability of the first and the answer probability.
+   * and returns the probability of the first, the answer probability and, when
+   * the `complete` answer is usable, the probability that every part is answered.
    */
   private async pick(
     query: string,
@@ -153,6 +172,7 @@ export class DecisionRanker {
     order: StoreSearchResult[];
     answerProbability: number;
     bestProbability: number;
+    completeProbability?: number;
   }> {
     const sources: Record<string, string> = {};
     const options: Record<string, string> = {};
@@ -168,6 +188,7 @@ export class DecisionRanker {
       {
         best: { type: "choice", instructions: PICK_INSTRUCTIONS, options },
         enough: ENOUGH_QUESTION,
+        complete: COMPLETE_QUESTION,
       },
       signal,
     );
@@ -176,6 +197,8 @@ export class DecisionRanker {
     if (best.type !== "choice" || enough.type !== "yesno") {
       throw new DecisionResponseError("the pick's answers have the wrong types");
     }
+    // Report-only: a missing or wrongly typed answer leaves it out, never fails the pick.
+    const complete: DecisionAnswer | undefined = answers.complete;
 
     const ranked = kept
       .map((candidate, index) => ({
@@ -187,6 +210,9 @@ export class DecisionRanker {
       order: ranked.map(({ candidate }) => candidate),
       answerProbability: enough.probability,
       bestProbability: ranked[0]?.probability ?? 0,
+      ...(complete?.type === "yesno"
+        ? { completeProbability: complete.probability }
+        : {}),
     };
   }
 }

@@ -10,6 +10,7 @@ import type { StoreSearchResult } from "../store/types";
 import type { SearchTool, SearchToolOptions } from "../tools/SearchTool";
 import type { DecisionRanker, RankOutcome } from "./DecisionRanker";
 import {
+  ALL_PARTS_THRESHOLD,
   type DecisionStage,
   type RankedSearchResult,
   type RankedSearchSettings,
@@ -38,13 +39,21 @@ function fakeSearch(available = 100) {
   return { tool: { execute } as unknown as SearchTool, execute };
 }
 
-/** A ranker that reverses the candidates and reports `probability` and `bestProbability`. */
-function fakeRanker(probability = 0.93, bestProbability = 0.84) {
+/**
+ * A ranker that reverses the candidates and reports `probability`,
+ * `bestProbability` and, when given, `completeProbability`.
+ */
+function fakeRanker(
+  probability = 0.93,
+  bestProbability = 0.84,
+  completeProbability?: number,
+) {
   const rank = vi.fn(
     async (_query: string, candidates: StoreSearchResult[]): Promise<RankOutcome> => ({
       ordered: [...candidates].reverse(),
       answerProbability: probability,
       bestProbability,
+      ...(completeProbability === undefined ? {} : { completeProbability }),
     }),
   );
   return { ranker: { rank } as unknown as DecisionRanker, rank };
@@ -616,6 +625,60 @@ describe("RankedSearchTool best source", () => {
         request,
       );
       return { results: result.results, verdict: result.report?.verdict };
+    };
+
+    expect(await run(0.05)).toEqual(await run(0.99));
+  });
+});
+
+describe("RankedSearchTool every part of the question", () => {
+  it("says yes at the threshold and over it, no under it, with the probability", async () => {
+    const cases: Array<[probability: number, verdict: "yes" | "no"]> = [
+      [0.61, "yes"],
+      [ALL_PARTS_THRESHOLD, "yes"],
+      [0.23, "no"],
+    ];
+
+    for (const [probability, verdict] of cases) {
+      const stage = stageOf(fakeRanker(0.93, 0.84, probability).ranker);
+      const tool = new RankedSearchTool(fakeSearch(12).tool, () => stage);
+
+      const result = await tool.execute(request);
+
+      expect
+        .soft(result.report?.allParts, `probability ${probability}`)
+        .toEqual({ verdict, probability });
+    }
+  });
+
+  it("is absent in search order, after a fallback and without a probability from the ranker", async () => {
+    const cases: Array<[label: string, stage: DecisionStage | null]> = [
+      ["no stage", null],
+      ["fall-back", stageOf(failingRanker(new DecisionUnavailableError("down")).ranker)],
+      ["no probability", stageOf(fakeRanker(0.93, 0.84).ranker)],
+    ];
+
+    for (const [label, stage] of cases) {
+      const tool = new RankedSearchTool(fakeSearch(12).tool, () => stage);
+
+      const result = await tool.execute(request);
+
+      expect.soft(result.report?.allParts, label).toBeUndefined();
+    }
+  });
+
+  it("returns the same results and verdict for rankings that differ only in that probability", async () => {
+    const run = async (completeProbability: number) => {
+      const stage = stageOf(fakeRanker(0.7, 0.84, completeProbability).ranker);
+      const result = await new RankedSearchTool(fakeSearch(12).tool, () => stage).execute(
+        request,
+      );
+      return {
+        results: result.results,
+        verdict: result.report?.verdict,
+        answerProbability: result.report?.answerProbability,
+        bestSource: result.report?.bestSource,
+      };
     };
 
     expect(await run(0.05)).toEqual(await run(0.99));

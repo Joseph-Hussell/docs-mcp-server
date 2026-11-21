@@ -40,12 +40,13 @@ A caller asks for results instead of an answer with `format: "excerpts"` on `sea
 
 ## The Answer
 
-An answer response begins with `MODE: answer`, followed by the `ANSWER_IN_SOURCES:` line when a decision model ranked the results (and after a `yes` the `BEST_SOURCE:` line, see [Decision Model](decision-model.md#the-response-header)), a blank line and the answer in seven sections:
+An answer response begins with `MODE: answer`, followed by the `ANSWER_IN_SOURCES:` line when a decision model ranked the results (and after a `yes` the `BEST_SOURCE:` and `ALL_PARTS_IN_SOURCES:` lines, see [Decision Model](decision-model.md#the-response-header)), a blank line and the answer in seven sections:
 
 ````
 MODE: answer
 ANSWER_IN_SOURCES: yes (0.93)
 BEST_SOURCE: https://docs.example.com/cli/branches (0.84)
+ALL_PARTS_IN_SOURCES: yes (0.81)
 
 STATUS: answered
 KIND: howto

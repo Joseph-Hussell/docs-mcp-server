@@ -36,6 +36,7 @@ describe("buildDefaultInstructions", () => {
       "CHECKED",
       "ANSWER_IN_SOURCES",
       "BEST_SOURCE",
+      "ALL_PARTS_IN_SOURCES",
       "NOTE",
     ]) {
       expect.soft(text, name).toContain(`\`${name}`);

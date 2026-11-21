@@ -986,3 +986,53 @@ describe("LibrarianSearchTool and the best source", () => {
     expect(await run(0.05)).toEqual(await run(0.99));
   });
 });
+
+describe("LibrarianSearchTool and every part of the question", () => {
+  it("makes the same answer attempt for rankings that differ only in the every-part probability", async () => {
+    const run = async (completeProbability: number) => {
+      const search = {
+        execute: vi.fn(async (options: { limit?: number }) => ({
+          results: results(options.limit ?? 5),
+        })),
+      } as unknown as SearchTool;
+      const ranker = {
+        rank: vi.fn(
+          async (_query: string, candidates: RankedSearchResult["results"]) => ({
+            ordered: [...candidates].reverse(),
+            answerProbability: 0.9,
+            bestProbability: 0.84,
+            completeProbability,
+          }),
+        ),
+      } as unknown as DecisionRanker;
+      const decision: DecisionStage = {
+        client: { decide: vi.fn() } as unknown as DecisionClient,
+        ranker,
+        settings: {
+          poolSize: 10,
+          answerThreshold: 0.5,
+          timeoutMs: 1000,
+          retryAfterMs: 0,
+        },
+      };
+      const { stage, answer } = fakeStage(async () => ANSWER);
+      const result = await new LibrarianSearchTool(
+        new RankedSearchTool(search, () => decision),
+        () => stage,
+        undefined,
+        new ModelGate(),
+      ).execute(OPTIONS);
+      return {
+        results: result.results,
+        verdict: result.report?.verdict,
+        answer: result.answer,
+        input: answer.mock.calls,
+      };
+    };
+
+    const partial = await run(0.05);
+
+    expect(partial).toEqual(await run(0.99));
+    expect(partial.answer).toEqual(ANSWER);
+  });
+});

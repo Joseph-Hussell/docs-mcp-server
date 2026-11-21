@@ -37,9 +37,11 @@ export interface AnswerHeaderState {
  * were searched, the `CHECKED:` line when the date of the last check is known,
  * the `ANSWER_IN_SOURCES:` line when the decision model ranked the results, the
  * `BEST_SOURCE:` line after a `yes` verdict when the report names a best source,
- * then the notes in pipeline order: the retrieval note, the decision stage's,
- * the answer stage's, and last the note naming the results with text addressed
- * to AI agents. Each line ends with a newline.
+ * the `ALL_PARTS_IN_SOURCES:` line after a `yes` verdict when the report says
+ * whether every part of the question is answered, then the notes in pipeline
+ * order: the retrieval note, the decision stage's, the answer stage's, and last
+ * the note naming the results with text addressed to AI agents. Each line ends
+ * with a newline.
  * @param report The report of the decision stage, if it ran.
  * @param answerState What the answer stage did, the retrieval note when the
  *   search fell back to keyword results, the chosen library, the other
@@ -92,9 +94,15 @@ export function rankingHeader(
     lines.push(`ANSWER_IN_SOURCES: ${verdict} (${probability})`);
     if (verdict === "no") {
       lines.push(CLOSEST_MATCHES_NOTE);
-    } else if (report.bestSource) {
-      const { url, probability: best } = report.bestSource;
-      lines.push(`BEST_SOURCE: ${url} (${best.toFixed(2)})`);
+    } else {
+      if (report.bestSource) {
+        const { url, probability: best } = report.bestSource;
+        lines.push(`BEST_SOURCE: ${url} (${best.toFixed(2)})`);
+      }
+      if (report.allParts) {
+        const { verdict: allParts, probability: complete } = report.allParts;
+        lines.push(`ALL_PARTS_IN_SOURCES: ${allParts} (${complete.toFixed(2)})`);
+      }
     }
   }
   if (retrievalNote) {

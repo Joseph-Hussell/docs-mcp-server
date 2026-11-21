@@ -10,7 +10,7 @@ const ASK_ONE_QUESTION =
   "- Ask one question per `search_docs` call, in plain words. A question about two things gets two calls: the server picks the library and ranks the results per question.";
 
 const HEADER_LINES =
-  "- A response may begin with header lines. `MODE` is `answer` (a written answer), `ranked` (results ranked by a model) or `search-order`. `LIBRARY` names the library the server chose from the question, `ALSO_SEARCHED` related libraries it searched too, and `CHECKED` the date the documentation was last checked against its site. `ANSWER_IN_SOURCES: no` means the results probably do not answer the question. `BEST_SOURCE` is the page the ranking model judged to answer best, with its probability. `NOTE` lines explain anything else.";
+  "- A response may begin with header lines. `MODE` is `answer` (a written answer), `ranked` (results ranked by a model) or `search-order`. `LIBRARY` names the library the server chose from the question, `ALSO_SEARCHED` related libraries it searched too, and `CHECKED` the date the documentation was last checked against its site. `ANSWER_IN_SOURCES: no` means the results probably do not answer the question. `BEST_SOURCE` is the page the ranking model judged to answer best, with its probability. `ALL_PARTS_IN_SOURCES: no` means the sources probably leave part of the question unanswered. `NOTE` lines explain anything else.";
 
 const WRITTEN_ANSWER =
   "- A written answer states under `STATUS` whether the sources answered the question (answered, partial or not_found) and cites them as `[n]`, listed under `SOURCES`. When a detail matters, read the cited page with `read_page`.";

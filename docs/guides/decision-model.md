@@ -10,7 +10,7 @@ For each `search_docs` call, the stage:
 
 1. retrieves `decision.poolSize` results (50 by default), or the caller's `limit` when that is larger;
 2. has the model grade each result on its own: how well does the start of the result (`firstCutChars` characters) answer the question, on four levels from "unrelated" to "fully answers". Up to `maxConcurrency` of these requests run at the same time. Results with the same grade keep their search order;
-3. has the model read the best `keep` results together (8 by default, each cut to `excerptChars` characters) and answer two questions in one request: which result answers the question best, and whether the answer is in the results at all;
+3. has the model read the best `keep` results together (8 by default, each cut to `excerptChars` characters) and answer three questions in one request: which result answers the question best, whether the answer is in the results at all, and whether the results answer every part of the question;
 4. returns the caller's `limit` results: the kept ones ordered by the model's choice, then the others in the order of step 2.
 
 When there are no more results than `keep`, step 2 is skipped. Each result is ranked as returned; two results from the same page stay two results.
@@ -59,6 +59,7 @@ A response the stage ordered begins with header lines, then a blank line and the
 MODE: ranked
 ANSWER_IN_SOURCES: yes (0.93)
 BEST_SOURCE: https://neon.com/docs/introduction/branching (0.84)
+ALL_PARTS_IN_SOURCES: yes (0.81)
 
 ------------------------------------------------------------
 Result 1: https://neon.com/docs/introduction/branching
@@ -68,6 +69,8 @@ Result 1: https://neon.com/docs/introduction/branching
 `ANSWER_IN_SOURCES` is `yes` when the model's probability that the results contain the answer is at least `decision.answerThreshold` (0.5 by default), and `no` otherwise. The number is that probability to two decimal places. After a `no`, a further line says the results are the closest matches and probably do not answer the question. The results are still returned: the verdict can be wrong, and the caller decides what to do with it.
 
 After a `yes`, the `BEST_SOURCE` line names the page the model judged to answer best, which is the first result, and the probability the model gave that pick, to two decimal places. The pick is made among all the results the model read together, and the probability that none of them answers keeps its share, so the number says how sure the model is of this page, while `ANSWER_IN_SOURCES` says how sure it is that the answer is somewhere in the results. The line names the page by URL, because a written answer numbers its sources differently. After a `no` the line is left out. Nothing in the server acts on the number: the order of the results, the verdict and the written answer are the same whatever it is.
+
+After a `yes`, the `ALL_PARTS_IN_SOURCES` line says whether the results the model read together answer every part of the question: `yes` when the model's probability is at least 0.5, a fixed value rather than a setting, and `no` otherwise, followed by that probability to two decimal places. It comes directly after the `BEST_SOURCE` line, or after the `ANSWER_IN_SOURCES` line when there is no best source. A question can ask for two things when the results cover only one: `ANSWER_IN_SOURCES` is then `yes`, and `ALL_PARTS_IN_SOURCES: no` says that part of the question is probably unanswered. The line does not catch a question whose topic the results cover while the one detail it asks for is missing, so a `yes` is no guarantee. A written answer carries the line too, next to its own `STATUS`; the two are not reconciled. After a `no` verdict the line is left out. Nothing in the server acts on it: the order of the results, the verdict and the written answer are the same whatever it says.
 
 ```
 MODE: ranked

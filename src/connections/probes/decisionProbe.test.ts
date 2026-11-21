@@ -48,6 +48,7 @@ const systemOneBodies: SystemOneBody[] = [];
 function goodAnswers(body: SystemOneBody): { status: number; body: unknown } {
   const answers: Record<string, unknown> = {};
   if ("enough" in body.questions) answers.enough = { noul: 0.97 };
+  if ("complete" in body.questions) answers.complete = { noul: 0.8 };
   if ("fit" in body.questions) {
     answers.fit = { score: 2.1, probabilities: [0.1, 0.1, 0.4, 0.4] };
   }

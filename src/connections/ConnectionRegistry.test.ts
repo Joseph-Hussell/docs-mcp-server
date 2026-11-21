@@ -717,7 +717,11 @@ describe("ConnectionRegistry with the ranked search", () => {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
-            answers: { best: { choice: "s1", probabilities }, enough: { noul: 0.9 } },
+            answers: {
+              best: { choice: "s1", probabilities },
+              enough: { noul: 0.9 },
+              complete: { noul: 0.8 },
+            },
           }),
         );
       });

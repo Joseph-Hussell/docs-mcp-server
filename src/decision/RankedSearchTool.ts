@@ -22,6 +22,12 @@ import {
 /** `SearchTool`'s limit when the caller gives none. */
 const DEFAULT_LIMIT = 5;
 
+/**
+ * Probability at or above which the report says the sources answer every part
+ * of the question. A constant, not a setting: the result is reported only.
+ */
+export const ALL_PARTS_THRESHOLD = 0.5;
+
 /** What the decision stage did for one search. */
 export interface RankingReport {
   /** `ranked` when the model ordered the results, `search-order` when the stage fell back. */
@@ -38,6 +44,13 @@ export interface RankingReport {
    * Reported only; nothing decides on it.
    */
   bestSource?: { url: string; probability: number };
+  /**
+   * Whether the results answer every part of the question: `yes` when the
+   * probability is at least {@link ALL_PARTS_THRESHOLD}. Present when mode is
+   * `ranked` and the decision model answered the question. Reported only;
+   * nothing decides on it.
+   */
+  allParts?: { verdict: "yes" | "no"; probability: number };
 }
 
 /** Options of a ranked search. */
@@ -227,6 +240,7 @@ export class RankedSearchTool {
       this.report({ ok: true }, stage);
       const ranked = outcome.ordered.slice(0, limit);
       const best = ranked[0];
+      const complete = outcome.completeProbability;
       return {
         ...pool,
         results: ranked,
@@ -237,6 +251,14 @@ export class RankedSearchTool {
           ...(best === undefined
             ? {}
             : { bestSource: { url: best.url, probability: outcome.bestProbability } }),
+          ...(complete === undefined
+            ? {}
+            : {
+                allParts: {
+                  verdict: complete >= ALL_PARTS_THRESHOLD ? "yes" : "no",
+                  probability: complete,
+                },
+              }),
         },
         ...alsoSearched,
       };

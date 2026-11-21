@@ -1467,6 +1467,17 @@ describe("MCP Server instructions", () => {
   it.each([
     { mode: "normal", config: mockConfig },
     { mode: "read-only", config: mockReadOnlyConfig },
+  ])("explains the ALL_PARTS_IN_SOURCES header line ($mode mode)", async ({ config }) => {
+    const client = await connectClient(createServer(config));
+
+    expect(client.getInstructions()).toContain(
+      "`ALL_PARTS_IN_SOURCES: no` means the sources probably leave part of the question unanswered.",
+    );
+  });
+
+  it.each([
+    { mode: "normal", config: mockConfig },
+    { mode: "read-only", config: mockReadOnlyConfig },
   ])("tells agents when to skip the written answer ($mode mode)", async ({ config }) => {
     const client = await connectClient(createServer(config));
 

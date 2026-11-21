@@ -338,3 +338,118 @@ describe("rankingHeader BEST_SOURCE line", () => {
     }
   });
 });
+
+describe("rankingHeader ALL_PARTS_IN_SOURCES line", () => {
+  const bestSource = { url: "https://example.com/docs/a", probability: 0.8412 };
+
+  it("comes directly after BEST_SOURCE, before the notes, for ranked results", () => {
+    expect(
+      rankingHeader(
+        {
+          mode: "ranked",
+          verdict: "yes",
+          answerProbability: 0.934,
+          bestSource,
+          allParts: { verdict: "no", probability: 0.23 },
+        },
+        { note: "A written answer was unavailable: down." },
+      ),
+    ).toBe(
+      "MODE: ranked\n" +
+        "ANSWER_IN_SOURCES: yes (0.93)\n" +
+        "BEST_SOURCE: https://example.com/docs/a (0.84)\n" +
+        "ALL_PARTS_IN_SOURCES: no (0.23)\n" +
+        "NOTE: A written answer was unavailable: down.\n",
+    );
+  });
+
+  it("comes directly after BEST_SOURCE in the header of a written answer", () => {
+    expect(
+      rankingHeader(
+        {
+          mode: "ranked",
+          verdict: "yes",
+          answerProbability: 0.934,
+          bestSource,
+          allParts: { verdict: "yes", probability: 0.61 },
+        },
+        { answered: true },
+      ),
+    ).toBe(
+      "MODE: answer\n" +
+        "ANSWER_IN_SOURCES: yes (0.93)\n" +
+        "BEST_SOURCE: https://example.com/docs/a (0.84)\n" +
+        "ALL_PARTS_IN_SOURCES: yes (0.61)\n",
+    );
+  });
+
+  it("comes directly after ANSWER_IN_SOURCES without a best source", () => {
+    const report = {
+      mode: "ranked" as const,
+      verdict: "yes" as const,
+      answerProbability: 0.934,
+      allParts: { verdict: "no" as const, probability: 0.23 },
+    };
+    const cases: Array<[label: string, header: string, mode: string]> = [
+      ["ranked", rankingHeader(report), "ranked"],
+      ["answer", rankingHeader(report, { answered: true }), "answer"],
+    ];
+
+    for (const [label, header, mode] of cases) {
+      expect
+        .soft(header, label)
+        .toBe(
+          `MODE: ${mode}\nANSWER_IN_SOURCES: yes (0.93)\nALL_PARTS_IN_SOURCES: no (0.23)\n`,
+        );
+    }
+  });
+
+  it("prints the probability with two decimals", () => {
+    const header = rankingHeader({
+      mode: "ranked",
+      verdict: "yes",
+      answerProbability: 0.9,
+      allParts: { verdict: "yes", probability: 0.5 },
+    });
+
+    expect(header).toContain("ALL_PARTS_IN_SOURCES: yes (0.50)\n");
+  });
+
+  it("is left out after a no verdict, without a report, in search order and without the result", () => {
+    const allParts = { verdict: "no" as const, probability: 0.23 };
+    const cases: Array<[label: string, header: string]> = [
+      [
+        "no verdict",
+        rankingHeader({
+          mode: "ranked",
+          verdict: "no",
+          answerProbability: 0.07,
+          bestSource,
+          allParts,
+        }),
+      ],
+      ["no report", rankingHeader(undefined, { answered: true })],
+      [
+        "search order",
+        rankingHeader({
+          mode: "search-order",
+          note: "Results are in search order: the decision model is down.",
+          allParts,
+        }),
+      ],
+      [
+        "no result",
+        rankingHeader({
+          mode: "ranked",
+          verdict: "yes",
+          answerProbability: 0.93,
+          bestSource,
+        }),
+      ],
+    ];
+
+    for (const [label, header] of cases) {
+      expect.soft(header, label).not.toContain("ALL_PARTS_IN_SOURCES");
+    }
+  });
+});

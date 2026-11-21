@@ -6,6 +6,7 @@
  * context length, it checks that the pick fits.
  */
 import {
+  COMPLETE_QUESTION,
   ENOUGH_QUESTION,
   FIRST_CUT_QUESTION,
   NONE_DESCRIPTION,
@@ -181,7 +182,9 @@ function pickState(context: DecisionProbeContext): unknown {
 }
 
 /** The pick's questions for `keep` sources, worded as the ranking stage words them. */
-function pickQuestions(keep: number): Record<"best" | "enough", DecisionQuestion> {
+function pickQuestions(
+  keep: number,
+): Record<"best" | "enough" | "complete", DecisionQuestion> {
   const options: Record<string, string> = {};
   for (let index = 1; index <= keep; index++) {
     options[`s${index}`] =
@@ -191,6 +194,7 @@ function pickQuestions(keep: number): Record<"best" | "enough", DecisionQuestion
   return {
     best: { type: "choice", instructions: PICK_INSTRUCTIONS, options },
     enough: ENOUGH_QUESTION,
+    complete: COMPLETE_QUESTION,
   };
 }
 

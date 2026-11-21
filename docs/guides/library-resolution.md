@@ -57,6 +57,7 @@ LIBRARY: neon (chosen from the question, 0.97)
 ALSO_SEARCHED: neon-serverless
 ANSWER_IN_SOURCES: yes (0.93)
 BEST_SOURCE: https://neon.com/docs/introduction/branching (0.84)
+ALL_PARTS_IN_SOURCES: yes (0.81)
 ```
 
 `LIBRARY` appears only when the server chose the library; the number is the probability of the pick to two decimal places. `ALSO_SEARCHED` appears only when other libraries of the family were searched without an error. A response without results names the library searched in its `No results found` line.

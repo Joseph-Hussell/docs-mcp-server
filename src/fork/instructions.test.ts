@@ -33,6 +33,16 @@ describe("forkInstructionLines", () => {
     }
   });
 
+  it("explains the ALL_PARTS_IN_SOURCES header line right after BEST_SOURCE, in both modes", () => {
+    for (const readOnly of [false, true]) {
+      expect
+        .soft(forkInstructionLines(readOnly).join("\n"), String(readOnly))
+        .toContain(
+          "`BEST_SOURCE` is the page the ranking model judged to answer best, with its probability. `ALL_PARTS_IN_SOURCES: no` means the sources probably leave part of the question unanswered.",
+        );
+    }
+  });
+
   it("does not name refresh_version in read-only mode", () => {
     expect(forkInstructionLines(true).join("\n")).not.toContain("refresh_version");
   });

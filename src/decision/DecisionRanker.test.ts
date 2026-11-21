@@ -25,6 +25,11 @@ interface FakeOptions {
   pick?: Record<string, number>;
   /** Probability of the answer being in the sources. */
   enough?: number;
+  /**
+   * The answer to the every-part question: a probability of yes, `"missing"` to
+   * leave it out, or `"wrong-type"` to answer it with a score. 0.8 when absent.
+   */
+  complete?: number | "missing" | "wrong-type";
   /** Delay of each first-cut answer (ms). */
   delayMs?: number;
 }
@@ -58,6 +63,12 @@ function fakeClient(options: FakeOptions = {}) {
         }
         answers.best = { type: "choice", choice: "s1", probabilities };
         answers.enough = { type: "yesno", probability: options.enough ?? 0.9 };
+        const complete = options.complete ?? 0.8;
+        if (complete === "wrong-type") {
+          answers.complete = { type: "score", score: 1, probabilities: [0.5, 0.5] };
+        } else if (complete !== "missing") {
+          answers.complete = { type: "yesno", probability: complete };
+        }
       }
       return answers as Record<K, DecisionAnswer>;
     },
@@ -120,7 +131,7 @@ describe("DecisionRanker", () => {
     const outcome = await new DecisionRanker(client, settings).rank("q", candidates(8));
 
     expect(calls).toHaveLength(1);
-    expect(Object.keys(calls[0].questions)).toEqual(["best", "enough"]);
+    expect(Object.keys(calls[0].questions)).toEqual(["best", "enough", "complete"]);
     expect(contents(outcome.ordered)).toEqual([
       "c8",
       "c2",
@@ -241,6 +252,12 @@ describe("DecisionRanker", () => {
         yes: "The answer is in the sources",
         no: "The answer is not in the sources",
       },
+      complete: {
+        type: "yesno",
+        instructions: "The sources answer every part of the question.",
+        yes: "Every part is answered",
+        no: "Some part is not answered",
+      },
     });
   });
 
@@ -292,6 +309,63 @@ describe("DecisionRanker", () => {
 
     expect(maxInFlight()).toBe(3);
     expect(calls.filter((call) => "fit" in call.questions)).toHaveLength(20);
+  });
+
+  describe("the every-part question", () => {
+    it("is asked in the pick's one request, after best and enough", async () => {
+      const cases: Array<[label: string, count: number]> = [
+        ["without a first cut", 8],
+        ["with a first cut", 20],
+      ];
+
+      for (const [label, count] of cases) {
+        const { client, calls } = fakeClient();
+
+        await new DecisionRanker(client, settings).rank("q", candidates(count));
+
+        const picks = calls.filter((call) => !("fit" in call.questions));
+        expect.soft(picks, label).toHaveLength(1);
+        expect
+          .soft(Object.keys(picks[0].questions), label)
+          .toEqual(["best", "enough", "complete"]);
+      }
+    });
+
+    it("returns the probability that every part is answered", async () => {
+      const { client } = fakeClient({ complete: 0.23 });
+
+      const outcome = await new DecisionRanker(client, settings).rank("q", candidates(3));
+
+      expect(outcome.completeProbability).toBe(0.23);
+    });
+
+    it("returns no probability without candidates", async () => {
+      const { client } = fakeClient({ complete: 0.61 });
+
+      const outcome = await new DecisionRanker(client, settings).rank("q", []);
+
+      expect(outcome.completeProbability).toBeUndefined();
+    });
+
+    it("still ranks without a usable answer and returns no probability", async () => {
+      const cases: Array<FakeOptions["complete"]> = ["missing", "wrong-type"];
+
+      for (const complete of cases) {
+        const { client } = fakeClient({ complete, enough: 0.7, pick: { c2: 0.9 } });
+
+        const outcome = await new DecisionRanker(client, settings).rank(
+          "q",
+          candidates(3),
+        );
+
+        expect
+          .soft(contents(outcome.ordered), String(complete))
+          .toEqual(["c2", "c1", "c3"]);
+        expect.soft(outcome.answerProbability, String(complete)).toBe(0.7);
+        expect.soft(outcome.bestProbability, String(complete)).toBe(0.9);
+        expect.soft("completeProbability" in outcome, String(complete)).toBe(false);
+      }
+    });
   });
 
   it("passes the client's errors on", async () => {
