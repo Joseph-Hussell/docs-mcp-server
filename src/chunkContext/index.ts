@@ -12,6 +12,7 @@ import {
   createLibrarianModel,
   type LibrarianModelSettings,
 } from "../librarian/createLibrarianModel";
+import { answerModelGate } from "../librarian/ModelGate";
 import type { IDocumentManagement } from "../store/trpc/interfaces";
 import { logger } from "../utils/logger";
 import {
@@ -182,6 +183,9 @@ export function startChunkContextWriter(
     },
     model: createContextModel(answer, settings.maxOutputTokens),
     settings,
+    // Context-line requests wait behind written answers on the same model.
+    gate: answerModelGate,
+    capacity: () => answer().maxConcurrency,
   });
   const writer = new ChunkContextWriter({
     pass,

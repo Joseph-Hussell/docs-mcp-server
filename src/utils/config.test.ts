@@ -1231,6 +1231,8 @@ describe("librarian settings", () => {
       supportThreshold: 0.5,
       timeoutMs: 60000,
       retryAfterMs: 30000,
+      maxConcurrency: 2,
+      maxWaitMs: 30000,
     });
   });
 
@@ -1276,6 +1278,8 @@ describe("librarian settings", () => {
       ["DOCS_MCP_LIBRARIAN_SUPPORT_THRESHOLD", "0.7", "librarian.supportThreshold", 0.7],
       ["DOCS_MCP_LIBRARIAN_TIMEOUT_MS", "30000", "librarian.timeoutMs", 30000],
       ["DOCS_MCP_LIBRARIAN_RETRY_AFTER_MS", "0", "librarian.retryAfterMs", 0],
+      ["DOCS_MCP_LIBRARIAN_MAX_CONCURRENCY", "1", "librarian.maxConcurrency", 1],
+      ["DOCS_MCP_LIBRARIAN_MAX_WAIT_MS", "0", "librarian.maxWaitMs", 0],
     ];
 
     for (const [name, value, setting, expected] of cases) {
@@ -1298,6 +1302,10 @@ describe("librarian settings", () => {
       ["DOCS_MCP_LIBRARIAN_SUPPORT_THRESHOLD", "1.5"],
       ["DOCS_MCP_LIBRARIAN_TIMEOUT_MS", "0"],
       ["DOCS_MCP_LIBRARIAN_RETRY_AFTER_MS", "-1"],
+      ["DOCS_MCP_LIBRARIAN_MAX_CONCURRENCY", "0"],
+      ["DOCS_MCP_LIBRARIAN_MAX_CONCURRENCY", "65"],
+      ["DOCS_MCP_LIBRARIAN_MAX_WAIT_MS", "-1"],
+      ["DOCS_MCP_LIBRARIAN_MAX_WAIT_MS", "600001"],
     ];
 
     for (const [name, value] of cases) {

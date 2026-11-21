@@ -2,7 +2,7 @@
  * Tests for the answer-stage wrapper with a fake ranked search and a fake answerer.
  */
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   RankedSearchOptions,
   RankedSearchResult,
@@ -11,10 +11,12 @@ import type {
 import type { AnswerInput, LibrarianAnswerer } from "./LibrarianAnswerer";
 import {
   type AnswerStage,
+  type LibrarianSearchOptions,
   type LibrarianSearchResult,
   type LibrarianSearchSettings,
   LibrarianSearchTool,
 } from "./LibrarianSearchTool";
+import { ModelGate } from "./ModelGate";
 import {
   type LibrarianAnswer,
   LibrarianFormatError,
@@ -26,6 +28,8 @@ const SETTINGS: LibrarianSearchSettings = {
   sourceLimit: 3,
   timeoutMs: 1000,
   retryAfterMs: 30_000,
+  maxConcurrency: 2,
+  maxWaitMs: 30_000,
 };
 
 const ANSWER: LibrarianAnswer = {
@@ -458,5 +462,482 @@ describe("LibrarianSearchTool", () => {
     const result = await tool.execute(OPTIONS);
 
     expect(result.answer).toEqual(ANSWER);
+  });
+});
+
+/** A pending answer the test settles. */
+interface PendingAnswer {
+  input: AnswerInput;
+  resolve: (answer: LibrarianAnswer) => void;
+  reject: (error: Error) => void;
+}
+
+/** A stage whose answers stay pending until the test settles them, in call order. */
+function controlledStage(settings: LibrarianSearchSettings) {
+  const pending: PendingAnswer[] = [];
+  const fake = fakeStage(
+    (input) =>
+      new Promise<LibrarianAnswer>((resolve, reject) => {
+        pending.push({ input, resolve, reject });
+      }),
+    settings,
+  );
+  return { ...fake, pending };
+}
+
+/** Lets pending promise callbacks run under fake timers. */
+async function flush(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+const ONE_AT_A_TIME: LibrarianSearchSettings = {
+  ...SETTINGS,
+  timeoutMs: 60_000,
+  maxConcurrency: 1,
+  maxWaitMs: 30_000,
+};
+
+describe("LibrarianSearchTool line", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("answers lookups one at a time, in arrival order, with capacity 1", async () => {
+    const { stage, answer, pending } = controlledStage(ONE_AT_A_TIME);
+    const tool = new LibrarianSearchTool(
+      fakeRanked().ranked,
+      () => stage,
+      undefined,
+      new ModelGate(),
+    );
+    const finished: string[] = [];
+    const lookups = ["q1", "q2", "q3"].map((query) =>
+      tool.execute({ ...OPTIONS, query }).then((result) => {
+        finished.push(query);
+        return result;
+      }),
+    );
+
+    for (let i = 0; i < 3; i++) {
+      await flush();
+      expect(answer).toHaveBeenCalledTimes(i + 1);
+      pending[i].resolve(ANSWER);
+    }
+    const settled = await Promise.all(lookups);
+
+    expect(answer.mock.calls.map(([input]) => input.question)).toEqual([
+      "q1",
+      "q2",
+      "q3",
+    ]);
+    expect(finished).toEqual(["q1", "q2", "q3"]);
+    expect(settled.map((result) => result.answer)).toEqual([ANSWER, ANSWER, ANSWER]);
+  });
+
+  it("starts the deadline when writing starts, not while waiting", async () => {
+    const { stage } = fakeStage(
+      (input) =>
+        new Promise((resolve) => {
+          setTimeout(() => resolve(ANSWER), input.question === "first" ? 20_000 : 50_000);
+        }),
+      ONE_AT_A_TIME,
+    );
+    const tool = new LibrarianSearchTool(
+      fakeRanked().ranked,
+      () => stage,
+      undefined,
+      new ModelGate(),
+    );
+
+    const first = tool.execute({ ...OPTIONS, query: "first" });
+    const second = tool.execute({ ...OPTIONS, query: "second" });
+    await vi.advanceTimersByTimeAsync(70_000);
+
+    expect((await first).answer).toEqual(ANSWER);
+    expect((await second).answer).toEqual(ANSWER);
+  });
+
+  it("returns the results with a busy note after maxWaitMs, without pause, outcome or model call", async () => {
+    const onOutcome = vi.fn();
+    const { stage, answer, pending } = controlledStage({
+      ...ONE_AT_A_TIME,
+      maxWaitMs: 1000,
+    });
+    const tool = new LibrarianSearchTool(
+      fakeRanked().ranked,
+      () => stage,
+      onOutcome,
+      new ModelGate(),
+    );
+    const first = tool.execute({ ...OPTIONS, query: "first" });
+    const second = tool.execute({ ...OPTIONS, query: "second" });
+
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(await second).toEqual({
+      results: results(2),
+      answerNote:
+        "A written answer was unavailable: the answer model is busy with 1 other lookup; ask again for a written answer.",
+    });
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(onOutcome).not.toHaveBeenCalled();
+    pending[0].resolve(ANSWER);
+    await first;
+    expect(onOutcome).toHaveBeenCalledExactlyOnceWith({ ok: true }, stage);
+  });
+
+  it("answers a lookup that arrives after a busy one when a place is free", async () => {
+    const { stage, pending } = controlledStage({ ...ONE_AT_A_TIME, maxWaitMs: 0 });
+    const tool = new LibrarianSearchTool(
+      fakeRanked().ranked,
+      () => stage,
+      undefined,
+      new ModelGate(),
+    );
+    const first = tool.execute({ ...OPTIONS, query: "first" });
+    await flush();
+    const busy = await tool.execute({ ...OPTIONS, query: "second" });
+    pending[0].resolve(ANSWER);
+    await first;
+
+    const later = tool.execute({ ...OPTIONS, query: "third" });
+    await flush();
+    pending[1].resolve(ANSWER);
+
+    expect(busy.answerNote).toMatch(/busy/);
+    expect((await later).answer).toEqual(ANSWER);
+  });
+
+  it("returns busy at once when the estimated wait is longer than maxWaitMs", async () => {
+    const gate = new ModelGate();
+    gate.recordAnswerDuration(13_000);
+    const { stage, answer } = controlledStage(ONE_AT_A_TIME);
+    const tool = new LibrarianSearchTool(
+      fakeRanked().ranked,
+      () => stage,
+      undefined,
+      gate,
+    );
+    for (const query of ["one", "two", "three"]) {
+      void tool.execute({ ...OPTIONS, query });
+    }
+    await flush();
+
+    // One answer written and two waiting: ceil(3 / 1) × 13 s = 39 s > 30 s.
+    const fourth = await tool.execute({ ...OPTIONS, query: "four" });
+
+    expect(fourth.answerNote).toBe(
+      "A written answer was unavailable: the answer model is busy with 3 other lookups; ask again for a written answer.",
+    );
+    expect(answer).toHaveBeenCalledTimes(1);
+  });
+
+  it("frees the place after a failed or a late answer", async () => {
+    const cases: Array<[label: string, settle: (first: PendingAnswer) => Promise<void>]> =
+      [
+        [
+          "failed",
+          async (first) => {
+            first.reject(new LibrarianFormatError("no KIND section"));
+          },
+        ],
+        [
+          "late",
+          async () => {
+            await vi.advanceTimersByTimeAsync(ONE_AT_A_TIME.timeoutMs);
+          },
+        ],
+      ];
+
+    for (const [label, settle] of cases) {
+      const { stage, pending } = controlledStage({
+        ...ONE_AT_A_TIME,
+        // Longer than the deadline, so the second lookup outlasts a late first one.
+        maxWaitMs: 120_000,
+      });
+      const tool = new LibrarianSearchTool(
+        fakeRanked().ranked,
+        () => stage,
+        undefined,
+        new ModelGate(),
+      );
+      const first = tool.execute({ ...OPTIONS, query: "first" });
+      const second = tool.execute({ ...OPTIONS, query: "second" });
+      await flush();
+
+      await settle(pending[0]);
+      await first;
+      await flush();
+      pending[1]?.resolve(ANSWER);
+
+      expect.soft((await second).answer, label).toEqual(ANSWER);
+    }
+  });
+
+  it("leaves the count out of the busy note when no answer is ahead", async () => {
+    const gate = new ModelGate();
+    await gate.acquire({ priority: "background", capacity: 1 });
+    const { stage, answer } = controlledStage({ ...ONE_AT_A_TIME, maxWaitMs: 0 });
+
+    const busy = await new LibrarianSearchTool(
+      fakeRanked().ranked,
+      () => stage,
+      undefined,
+      gate,
+    ).execute(OPTIONS);
+
+    expect(busy.answerNote).toBe(
+      "A written answer was unavailable: the answer model is busy; ask again for a written answer.",
+    );
+    expect(answer).not.toHaveBeenCalled();
+  });
+
+  it("names the lookups ahead in the busy note, with the singular for one", async () => {
+    const cases: Array<[capacity: number, note: string]> = [
+      [1, "busy with 1 other lookup;"],
+      [2, "busy with 2 other lookups;"],
+    ];
+
+    for (const [capacity, note] of cases) {
+      const { stage } = controlledStage({
+        ...ONE_AT_A_TIME,
+        maxConcurrency: capacity,
+        maxWaitMs: 0,
+      });
+      const tool = new LibrarianSearchTool(
+        fakeRanked().ranked,
+        () => stage,
+        undefined,
+        new ModelGate(),
+      );
+      for (let i = 0; i < capacity; i++)
+        void tool.execute({ ...OPTIONS, query: `q${i}` });
+      await flush();
+
+      const busy = await tool.execute({ ...OPTIONS, query: "last" });
+
+      expect.soft(busy.answerNote, String(capacity)).toContain(note);
+    }
+  });
+});
+
+describe("LibrarianSearchTool shared responses", () => {
+  it("makes one search and one answer for two equal lookups and returns the same response", async () => {
+    const { ranked, execute } = fakeRanked();
+    const { stage, answer } = fakeStage(async () => ANSWER);
+    const tool = new LibrarianSearchTool(ranked, () => stage, undefined, new ModelGate());
+
+    const [first, second] = await Promise.all([
+      tool.execute(OPTIONS),
+      tool.execute({ ...OPTIONS }),
+    ]);
+
+    expect(execute).toHaveBeenCalledOnce();
+    expect(answer).toHaveBeenCalledOnce();
+    expect(second).toBe(first);
+  });
+
+  it("runs a lookup that differs in limit, ranking, library or version on its own", async () => {
+    const variants: Array<[label: string, options: LibrarianSearchOptions]> = [
+      ["limit", { ...OPTIONS, limit: 3 }],
+      ["ranking", { ...OPTIONS, ranking: "off" }],
+      ["library", { ...OPTIONS, library: "supabase" }],
+      ["version", { ...OPTIONS, version: "1.0" }],
+    ];
+
+    for (const [label, variant] of variants) {
+      const { ranked, execute } = fakeRanked();
+      const { stage, answer } = fakeStage(async () => ANSWER);
+      const tool = new LibrarianSearchTool(
+        ranked,
+        () => stage,
+        undefined,
+        new ModelGate(),
+      );
+
+      await Promise.all([tool.execute(OPTIONS), tool.execute(variant)]);
+
+      expect.soft(execute, label).toHaveBeenCalledTimes(2);
+      expect.soft(answer, label).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("runs an equal lookup on its own once the first has returned", async () => {
+    const { ranked, execute } = fakeRanked();
+    const { stage } = fakeStage(async () => ANSWER);
+    const tool = new LibrarianSearchTool(ranked, () => stage, undefined, new ModelGate());
+
+    await tool.execute(OPTIONS);
+    await tool.execute(OPTIONS);
+
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects both equal lookups when the first rejects, and then forgets it", async () => {
+    const { ranked, execute } = fakeRanked();
+    execute.mockRejectedValueOnce(new Error("library not found"));
+    const { stage } = fakeStage(async () => ANSWER);
+    const tool = new LibrarianSearchTool(ranked, () => stage, undefined, new ModelGate());
+
+    const first = tool.execute(OPTIONS);
+    const second = tool.execute(OPTIONS);
+
+    await expect(first).rejects.toThrow("library not found");
+    await expect(second).rejects.toThrow("library not found");
+    expect((await tool.execute(OPTIONS)).answer).toEqual(ANSWER);
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("LibrarianSearchTool status", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("tells a waiting lookup, a writing lookup and an identical lookup what they wait for", async () => {
+    const { stage, pending } = controlledStage(ONE_AT_A_TIME);
+    const tool = new LibrarianSearchTool(
+      fakeRanked().ranked,
+      () => stage,
+      undefined,
+      new ModelGate(),
+    );
+    const first = tool.execute({ ...OPTIONS, query: "first" });
+    await flush();
+    const waiting: string[] = [];
+    const identical: string[] = [];
+    const second = tool.execute({
+      ...OPTIONS,
+      query: "second",
+      onStatus: (text) => waiting.push(text),
+    });
+    const same = tool.execute({
+      ...OPTIONS,
+      query: "first",
+      onStatus: (text) => identical.push(text),
+    });
+    await flush();
+
+    pending[0].resolve(ANSWER);
+    await flush();
+    pending[1].resolve(ANSWER);
+    await Promise.all([first, second, same]);
+
+    expect(waiting).toEqual([
+      "waiting for the answer model, 1 lookup ahead",
+      "writing the answer",
+    ]);
+    expect(identical).toEqual(["waiting for an identical lookup in progress"]);
+  });
+
+  it("leaves the count out of the waiting status when no answer is ahead", async () => {
+    const gate = new ModelGate();
+    const context = await gate.acquire({ priority: "background", capacity: 1 });
+    const { stage, pending } = controlledStage(ONE_AT_A_TIME);
+    const statuses: string[] = [];
+    const lookup = new LibrarianSearchTool(
+      fakeRanked().ranked,
+      () => stage,
+      undefined,
+      gate,
+    ).execute({ ...OPTIONS, onStatus: (text) => statuses.push(text) });
+    await flush();
+
+    context.release();
+    await flush();
+    pending[0].resolve(ANSWER);
+    await lookup;
+
+    expect(statuses).toEqual(["waiting for the answer model", "writing the answer"]);
+  });
+
+  it("tells a lookup with a free place only that the answer is being written", async () => {
+    const { stage } = fakeStage(async () => ANSWER);
+    const statuses: string[] = [];
+
+    await new LibrarianSearchTool(
+      fakeRanked().ranked,
+      () => stage,
+      undefined,
+      new ModelGate(),
+    ).execute({ ...OPTIONS, onStatus: (text) => statuses.push(text) });
+
+    expect(statuses).toEqual(["writing the answer"]);
+  });
+
+  it("shares the response of lookups that differ only in onStatus", async () => {
+    const { stage, answer } = fakeStage(async () => ANSWER);
+    const tool = new LibrarianSearchTool(
+      fakeRanked().ranked,
+      () => stage,
+      undefined,
+      new ModelGate(),
+    );
+
+    await Promise.all([
+      tool.execute({ ...OPTIONS, onStatus: () => {} }),
+      tool.execute({ ...OPTIONS, onStatus: () => {} }),
+    ]);
+
+    expect(answer).toHaveBeenCalledOnce();
+  });
+
+  it("returns the answer when onStatus throws", async () => {
+    const { stage } = fakeStage(async () => ANSWER);
+
+    const result = await new LibrarianSearchTool(
+      fakeRanked().ranked,
+      () => stage,
+      undefined,
+      new ModelGate(),
+    ).execute({
+      ...OPTIONS,
+      onStatus: () => {
+        throw new Error("client gone");
+      },
+    });
+
+    expect(result.answer).toEqual(ANSWER);
+  });
+});
+
+describe("LibrarianSearchTool without the line", () => {
+  it("returns the ranked tool's own object without using the gate", async () => {
+    const gate = new ModelGate();
+    const acquire = vi.spyOn(gate, "acquire");
+    const estimate = vi.spyOn(gate, "estimateWaitMs");
+    const { stage } = fakeStage(async () => ANSWER);
+    const cases: Array<
+      [label: string, getStage: () => AnswerStage | null, options: LibrarianSearchOptions]
+    > = [
+      ["no stage", () => null, OPTIONS],
+      ["excerpts", () => stage, { ...OPTIONS, format: "excerpts" }],
+      ["invalid limit", () => stage, { ...OPTIONS, limit: 0 }],
+    ];
+
+    for (const [label, getStage, options] of cases) {
+      const own: RankedSearchResult = { results: results(2) };
+      const { ranked, execute } = fakeRanked();
+      execute.mockResolvedValueOnce(own);
+
+      const result = await new LibrarianSearchTool(
+        ranked,
+        getStage,
+        undefined,
+        gate,
+      ).execute(options);
+
+      expect.soft(result, label).toBe(own);
+    }
+    expect(acquire).not.toHaveBeenCalled();
+    expect(estimate).not.toHaveBeenCalled();
   });
 });

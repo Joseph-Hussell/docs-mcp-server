@@ -21,10 +21,14 @@ flowchart TD
     B -- no --> C[Respond with results as without the stage]
     B -- yes --> D{Paused after a failure}
     D -- yes --> E[Respond with results and a note]
-    D -- no --> F[Search with sourceLimit results]
+    D -- no --> S{Identical lookup in progress}
+    S -- yes --> T[Respond with the response of that lookup]
+    S -- no --> F[Search with sourceLimit results]
     F --> G{Results found and verdict not no}
     G -- no --> H[Respond with results as the decision stage does]
-    G -- yes --> I[Classify the kind with the decision model]
+    G -- yes --> W{Place in the line within maxWaitMs}
+    W -- no --> X[Respond with results and a busy note]
+    W -- yes --> I[Classify the kind with the decision model]
     I --> J[Ask the answer model]
     J --> K[Check citations, code and statements]
     K --> L[Respond with the answer]
@@ -105,6 +109,34 @@ Result 1: https://docs.example.com/cli/branches
 
 When a decision model ranked the results, the mode line is `MODE: ranked` and the `ANSWER_IN_SOURCES:` line comes before the note; when the decision stage fell back to search order, its own note comes first. After an unreachable model or a missed deadline the stage is skipped for `librarian.retryAfterMs` (30 seconds by default), and responses say so in the note. A failed request is retried twice before it counts as a failure.
 
+## Lookups Waiting in Line
+
+Answers wait in a line: at most `librarian.maxConcurrency` (2 by default) are written at the same time, and further lookups wait their turn in the order they arrived. A lookup holds its place from the kind question to the statement check. The deadline (`librarian.timeoutMs`) starts when the lookup starts writing, so time spent waiting does not count toward it. The longest a lookup takes is the search, `librarian.maxWaitMs` and `librarian.timeoutMs` together.
+
+A lookup that waits `librarian.maxWaitMs` (30 seconds by default) without starting to write returns its results with a note that names the lookups ahead of it:
+
+```
+MODE: search-order
+NOTE: A written answer was unavailable: the answer model is busy with 3 other lookups; ask again for a written answer.
+```
+
+The server also returns this response at once when it estimates that the wait would be longer: from the time the last five answers took, the lookups waiting and the places, it computes the wait before the lookup joins the line. Before the first answer has been written there is no estimate and the lookup waits. With `maxWaitMs: 0` a lookup never waits. A busy response is not a failure: it does not pause the stage, does not change the state of the answer connection on the Models page and sends nothing to the answer model.
+
+A lookup whose library, version, question and search options equal those of a lookup still in progress gets that lookup's response instead of starting a search and an answer of its own. Once the first lookup has returned, an equal lookup runs on its own. Answers are not cached.
+
+On a server that writes [context lines](chunk-context.md) itself, each context-line request takes a place in the same line and counts toward `librarian.maxConcurrency`. A waiting lookup gets a free place before a waiting context-line request; a context-line request waits as long as it takes, and its own deadline starts when it gets its place. The pass therefore has at most the smaller of `librarian.maxConcurrency` and `chunkContext.maxConcurrency` requests in flight. Under constant lookups the pass makes no progress and resumes when the line empties. A server whose indexing runs in a separate worker process has one line per process, so the worker's context lines and the server's answers are not ordered against each other.
+
+While a `search_docs` call runs, a client whose request carries a progress token receives MCP progress notifications: when the call starts waiting (with the number of lookups ahead), when writing starts, when it waits for an identical lookup, and every 10 seconds until the call returns. The server's instructions tell agents to wait for the response instead of sending the call again.
+
+For a model server that serves one request at a time, such as llama.cpp with one slot, set `maxConcurrency` to 1:
+
+```yaml
+librarian:
+  maxConcurrency: 1
+```
+
+With `maxConcurrency: 1` a lookup that arrives during a context-line request waits for that request to finish.
+
 ## Local Models
 
 Any server with an OpenAI-compatible chat completions route works with the `openai` provider. For llama.cpp:
@@ -133,7 +165,7 @@ librarian:
 
 Claude models think before they answer, and the thinking counts against the reply's token limit, so the request allows `maxOutputTokens` plus 6000 tokens. `temperature` is not sent: current Claude models reject values other than their default. To spend less on thinking, set `requestOptions` to `{"output_config":{"effort":"low"}}`.
 
-A hosted model receives, for every lookup that reaches it, the question, the library and version names, the kind of question, and the text of up to `sourceLimit` results. Nothing is sent after a `no` verdict, with `format: "excerpts"`, while the stage is paused, or when the search finds nothing.
+A hosted model receives, for every lookup that reaches it, the question, the library and version names, the kind of question, and the text of up to `sourceLimit` results. Nothing is sent after a `no` verdict, with `format: "excerpts"`, while the stage is paused, for a busy response, or when the search finds nothing.
 
 Every such lookup is a paid request to the provider. An agent that searches in a loop can make hundreds of them. The reply is capped at `maxOutputTokens` (plus the thinking allowance for Anthropic models), and no spending limit is built in; set one at the provider.
 

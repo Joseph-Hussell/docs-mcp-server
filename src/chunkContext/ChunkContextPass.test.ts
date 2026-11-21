@@ -4,6 +4,7 @@
  */
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ModelGate } from "../librarian/ModelGate";
 import { logger } from "../utils/logger";
 import {
   ChunkContextPass,
@@ -350,6 +351,144 @@ describe("ChunkContextPass", () => {
         message.includes("Error 503: Connection error: <address> refused"),
       ),
     ).toBe(true);
+  });
+});
+
+// The tests above build the pass without a gate: its requests do not wait in a line.
+describe("ChunkContextPass with the answer model's line", () => {
+  it("keeps one request in flight with a gate of capacity 1 and maxConcurrency 2", async () => {
+    const pages = Array.from({ length: 4 }, (_, i) => page(`https://x.dev/${i}`, 1, i));
+    const { store } = fakeStore(pages);
+    let inFlight = 0;
+    let most = 0;
+    const { model } = fakeModel(async (prompt) => {
+      inFlight++;
+      most = Math.max(most, inFlight);
+      await flush();
+      inFlight--;
+      return fullReply(prompt);
+    });
+    const pass = new ChunkContextPass({
+      store,
+      model: async () => model,
+      settings: settings({ maxConcurrency: 2 }),
+      gate: new ModelGate(),
+      capacity: () => 1,
+    });
+
+    const result = await pass.run("lib", "", new AbortController().signal);
+
+    expect(most).toBe(1);
+    expect(result.written).toBe(4);
+  });
+
+  it("gives the place to a waiting answer before the pass's next request", async () => {
+    const { store } = fakeStore([
+      page("https://x.dev/a", 1),
+      page("https://x.dev/b", 1, 2),
+    ]);
+    const replies = [deferred<string>(), deferred<string>()];
+    const { model, invoke } = fakeModel(() => {
+      const reply = replies[invoke.mock.calls.length - 1];
+      return reply.promise;
+    });
+    const gate = new ModelGate();
+    const pass = new ChunkContextPass({
+      store,
+      model: async () => model,
+      settings: settings({ maxConcurrency: 2 }),
+      gate,
+      capacity: () => 1,
+    });
+    const running = pass.run("lib", "1.0", new AbortController().signal);
+    await flush();
+    const answer = gate.acquire({ priority: "answer", capacity: 1 });
+
+    replies[0].resolve("1: about a");
+    const ticket = await answer;
+    await flush();
+
+    expect(invoke).toHaveBeenCalledOnce();
+    ticket.release();
+    await flush();
+    expect(invoke).toHaveBeenCalledTimes(2);
+    replies[1].resolve("1: about b");
+    expect(await running).toMatchObject({ written: 2, failed: 0 });
+  });
+
+  it("starts a request's deadline when it gets its place", async () => {
+    vi.useFakeTimers();
+    const { store } = fakeStore([page("https://x.dev/a", 1)]);
+    const { model, invoke } = fakeModel(
+      (prompt) =>
+        new Promise((resolve) => {
+          setTimeout(() => resolve(fullReply(prompt)), 1000);
+        }),
+    );
+    const gate = new ModelGate();
+    const held = await gate.acquire({ priority: "answer", capacity: 1 });
+    const pass = new ChunkContextPass({
+      store,
+      model: async () => model,
+      settings: settings({ timeoutMs: 5000 }),
+      gate,
+      capacity: () => 1,
+      sleep: async () => {},
+    });
+
+    const running = pass.run("lib", "1.0", new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(invoke).not.toHaveBeenCalled();
+    held.release();
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(await running).toEqual({ windows: 1, written: 1, tried: 0, failed: 0 });
+  });
+
+  it("leaves the line when the pass is aborted", async () => {
+    const { store } = fakeStore([page("https://x.dev/a", 1)]);
+    const { model, invoke } = fakeModel(async (prompt) => fullReply(prompt));
+    const gate = new ModelGate();
+    const held = await gate.acquire({ priority: "answer", capacity: 1 });
+    const controller = new AbortController();
+    const pass = new ChunkContextPass({
+      store,
+      model: async () => model,
+      settings: settings(),
+      gate,
+      capacity: () => 1,
+    });
+
+    const running = pass.run("lib", "1.0", controller.signal);
+    await flush();
+    controller.abort();
+    const result = await running;
+    held.release();
+
+    expect(invoke).not.toHaveBeenCalled();
+    expect(result.failed).toBe(0);
+    expect(gate.hasFreePlace(1)).toBe(true);
+  });
+
+  it("frees its place after a failed request", async () => {
+    const { store } = fakeStore([page("https://x.dev/a", 1)]);
+    const { model } = fakeModel(async () => {
+      throw new Error("server error");
+    });
+    const gate = new ModelGate();
+    const pass = new ChunkContextPass({
+      store,
+      model: async () => model,
+      settings: settings(),
+      gate,
+      capacity: () => 1,
+      sleep: async () => {},
+    });
+
+    const result = await pass.run("lib", "1.0", new AbortController().signal);
+
+    expect(result.failed).toBe(1);
+    expect(gate.hasFreePlace(1)).toBe(true);
   });
 });
 

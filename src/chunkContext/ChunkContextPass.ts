@@ -5,11 +5,13 @@
  * as its reply arrives. A failed or late request leaves its chunks without a
  * line and pauses its worker for `retryAfterMs`; the next pass of the version
  * sends them again. A chunk the model leaves without a line after two replies
- * is marked as tried.
+ * is marked as tried. With a gate, each request first takes a place in the
+ * answer model's line, behind waiting answers.
  */
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import type { LibrarianModelSettings } from "../librarian/createLibrarianModel";
+import type { GateTicket, ModelGate } from "../librarian/ModelGate";
 import { logger } from "../utils/logger";
 import type { ChunkContextConfig } from "./config";
 import {
@@ -72,6 +74,16 @@ export interface ChunkContextPassDeps {
   settings: ChunkContextConfig;
   /** Waits; a timer that does not keep the process alive by default. */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * The answer model's line; each request takes a place with priority
+   * `background`. Without it the requests do not wait in a line.
+   */
+  gate?: ModelGate;
+  /**
+   * The line's current capacity (`librarian.maxConcurrency`); without it,
+   * `chunkContext.maxConcurrency`.
+   */
+  capacity?: () => number;
 }
 
 /** What one pass did. */
@@ -128,8 +140,9 @@ export class ChunkContextPass {
   private readonly sleep: (ms: number) => Promise<void>;
 
   /**
-   * @param deps The store, the answer model, the `chunkContext` section and
-   *   the wait used for the pause after a failure.
+   * @param deps The store, the answer model, the `chunkContext` section, the
+   *   wait used for the pause after a failure, and optionally the answer
+   *   model's line with its capacity.
    */
   constructor(deps: ChunkContextPassDeps) {
     this.deps = deps;
@@ -268,8 +281,36 @@ export class ChunkContextPass {
     return true;
   }
 
-  /** Sends one window and returns the reply's text; rejects on failure, deadline or abort. */
+  /**
+   * Sends one window and returns the reply's text; rejects on failure, deadline
+   * or abort. With a gate it first waits for a place, as long as it takes; the
+   * deadline starts once the place is given and the place is released when the
+   * request settles.
+   */
   private async ask(
+    model: BaseChatModel,
+    window: ContextWindow,
+    signal: AbortSignal,
+  ): Promise<string> {
+    const { gate } = this.deps;
+    if (gate === undefined) {
+      return this.send(model, window, signal);
+    }
+    const capacity = this.deps.capacity?.() ?? this.deps.settings.maxConcurrency;
+    const ticket: GateTicket = await gate.acquire({
+      priority: "background",
+      capacity,
+      signal,
+    });
+    try {
+      return await this.send(model, window, signal);
+    } finally {
+      ticket.release();
+    }
+  }
+
+  /** Sends one window under the request deadline and returns the reply's text. */
+  private async send(
     model: BaseChatModel,
     window: ContextWindow,
     signal: AbortSignal,

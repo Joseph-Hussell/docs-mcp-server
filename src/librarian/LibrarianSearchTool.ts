@@ -3,7 +3,10 @@
  * the decision model's order when there is one), have the answer model write an
  * answer from the top ones, and return it with the ranking report. The stage
  * fails open: any failure returns the results with a note, and after an
- * unreachable or too slow model the stage pauses for a while.
+ * unreachable or too slow model the stage pauses for a while. Answers wait in
+ * the answer model's line ({@link ModelGate}); a lookup that would wait too long
+ * returns its results with a busy note, and a lookup equal to one in progress
+ * shares its response.
  */
 import type {
   RankedSearchOptions,
@@ -14,6 +17,12 @@ import type {
 } from "../decision/RankedSearchTool";
 import { logger } from "../utils/logger";
 import type { AnswerInput, LibrarianAnswerer } from "./LibrarianAnswerer";
+import {
+  answerModelGate,
+  GateBusyError,
+  type GateTicket,
+  type ModelGate,
+} from "./ModelGate";
 import {
   type LibrarianAnswer,
   LibrarianFormatError,
@@ -33,6 +42,10 @@ export interface LibrarianSearchSettings {
   timeoutMs: number;
   /** Pause after the model was unreachable or too slow (ms). */
   retryAfterMs: number;
+  /** Answers written at once; the others wait in line. */
+  maxConcurrency: number;
+  /** Longest wait in line before the lookup returns its results with a busy note (ms). */
+  maxWaitMs: number;
 }
 
 /**
@@ -50,6 +63,14 @@ export interface AnswerStage {
 export interface LibrarianSearchOptions extends RankedSearchOptions {
   /** `auto` (default) writes an answer when an answer model is configured; `excerpts` never does. */
   format?: "auto" | "excerpts";
+  /**
+   * Told what the lookup is waiting for: `waiting for the answer model, N
+   * lookups ahead` (`1 lookup` for one, and just `waiting for the answer model`
+   * when no answer is ahead), `writing the answer`, or `waiting for an identical
+   * lookup in progress`. It is not part of what makes two lookups equal. An
+   * error it throws is ignored.
+   */
+  onStatus?: (text: string) => void;
 }
 
 /** Results of a search with the answer stage. */
@@ -84,6 +105,12 @@ export class LibrarianSearchTool {
   private readonly onOutcome: StageOutcomeListener<AnswerStage> | undefined;
   /** Pause after a failure, per stage object, so a replaced stage starts without one. */
   private readonly pauses = new WeakMap<AnswerStage, Pause>();
+  /** Lookups in progress by the key of their options, per stage object. */
+  private readonly inProgress = new WeakMap<
+    AnswerStage,
+    Map<string, Promise<LibrarianSearchResult>>
+  >();
+  private readonly gate: ModelGate;
 
   /**
    * @param ranked The ranked search to wrap.
@@ -93,34 +120,38 @@ export class LibrarianSearchTool {
    * @param onOutcome Told, with the stage used, `{ ok: true }` after an answer and `{ ok: false, reason }`
    *   after any failure of the stage. Not called when the stage does not run: no
    *   stage, `format: "excerpts"`, no results, a `no` verdict, or while paused.
-   *   An error it throws is logged and ignored.
+   *   An error it throws is logged and ignored. Not called for a busy response either.
+   * @param gate The answer model's line; the process's shared {@link answerModelGate} by default.
    */
   constructor(
     ranked: RankedSearchTool,
     getStage: () => AnswerStage | null,
     onOutcome?: StageOutcomeListener<AnswerStage>,
+    gate: ModelGate = answerModelGate,
   ) {
     this.ranked = ranked;
     this.getStage = getStage;
     this.onOutcome = onOutcome;
+    this.gate = gate;
   }
 
   /**
    * Searches and, when an answer model is configured and `format` is not
-   * `excerpts`, writes an answer from the top results.
-   * @param options The search options, `ranking` and `format`.
+   * `excerpts`, writes an answer from the top results. A lookup equal to one in
+   * progress on the same stage returns that lookup's response, the same object,
+   * which callers therefore must not change.
+   * @param options The search options, `ranking`, `format` and `onStatus`.
    * @returns At most `limit` results, the ranking report when there is one, and
    *   the answer or the note saying why there is none.
    * @throws Whatever `RankedSearchTool.execute` throws.
    */
   async execute(options: LibrarianSearchOptions): Promise<LibrarianSearchResult> {
-    const { format = "auto", ...rankedOptions } = options;
+    const { format = "auto", onStatus, ...rankedOptions } = options;
     const stage = this.getStage();
     // An invalid limit goes to the search as given, so the caller gets its error.
     if (stage === null || format === "excerpts" || !isValidLimit(rankedOptions.limit)) {
       return this.ranked.execute(rankedOptions);
     }
-    const { settings } = stage;
 
     const pause = this.pauses.get(stage);
     if (pause !== undefined && Date.now() < pause.until) {
@@ -137,6 +168,32 @@ export class LibrarianSearchTool {
       };
     }
 
+    const lookups =
+      this.inProgress.get(stage) ?? new Map<string, Promise<LibrarianSearchResult>>();
+    this.inProgress.set(stage, lookups);
+    const key = lookupKey(rankedOptions);
+    const running = lookups.get(key);
+    if (running !== undefined) {
+      tell(onStatus, "waiting for an identical lookup in progress");
+      return running;
+    }
+    const lookup = this.answerLookup(stage, rankedOptions, onStatus);
+    lookups.set(key, lookup);
+    // Removed once settled, fulfilled or rejected; an equal lookup after that runs on its own.
+    const forget = (): void => {
+      if (lookups.get(key) === lookup) lookups.delete(key);
+    };
+    lookup.then(forget, forget);
+    return lookup;
+  }
+
+  /** Searches, waits for a place in the line and writes the answer. */
+  private async answerLookup(
+    stage: AnswerStage,
+    rankedOptions: RankedSearchOptions,
+    onStatus: ((text: string) => void) | undefined,
+  ): Promise<LibrarianSearchResult> {
+    const { settings } = stage;
     const limit = rankedOptions.limit ?? DEFAULT_LIMIT;
     const result = await this.ranked.execute({
       ...rankedOptions,
@@ -150,6 +207,36 @@ export class LibrarianSearchTool {
     const sources: LibrarianSource[] = result.results
       .slice(0, settings.sourceLimit)
       .map((item, index) => ({ n: index + 1, url: item.url, text: item.content }));
+
+    const capacity = settings.maxConcurrency;
+    const estimate = this.gate.estimateWaitMs(capacity);
+    if (estimate !== undefined && estimate > settings.maxWaitMs) {
+      return this.busy(limited, this.gate.answersAhead());
+    }
+    if (settings.maxWaitMs > 0 && !this.gate.hasFreePlace(capacity)) {
+      const ahead = this.gate.answersAhead();
+      tell(
+        onStatus,
+        ahead === 0
+          ? "waiting for the answer model"
+          : `waiting for the answer model, ${countLookups(ahead)} ahead`,
+      );
+    }
+    let ticket: GateTicket;
+    try {
+      ticket = await this.gate.acquire({
+        priority: "answer",
+        capacity,
+        maxWaitMs: settings.maxWaitMs,
+      });
+    } catch (error) {
+      if (error instanceof GateBusyError) {
+        return this.busy(limited, error.ahead);
+      }
+      throw error;
+    }
+
+    tell(onStatus, "writing the answer");
     const started = Date.now();
     try {
       const answer = await this.answerWithDeadline(stage, {
@@ -159,6 +246,7 @@ export class LibrarianSearchTool {
         sources,
       });
       this.pauses.delete(stage);
+      this.gate.recordAnswerDuration(Date.now() - started);
       logger.debug(
         `Answer stage wrote a ${answer.status} answer from ${sources.length} sources in ${Date.now() - started} ms`,
       );
@@ -176,7 +264,22 @@ export class LibrarianSearchTool {
       logger.debug(`Answer stage gave up after ${Date.now() - started} ms`);
       this.report({ ok: false, reason }, stage);
       return { ...limited, answerNote: unavailable(reason) };
+    } finally {
+      ticket.release();
     }
+  }
+
+  /** The results with the busy note; it sets no pause and reports no outcome. */
+  private busy(result: LibrarianSearchResult, ahead: number): LibrarianSearchResult {
+    logger.debug(`Answer stage busy with ${ahead} other lookups, returning results`);
+    return {
+      ...result,
+      answerNote: unavailable(
+        ahead === 0
+          ? "the answer model is busy; ask again for a written answer"
+          : `the answer model is busy with ${countLookups(ahead, "other ")}; ask again for a written answer`,
+      ),
+    };
   }
 
   /** Passes an outcome to the listener; a throwing listener never breaks the search. */
@@ -236,6 +339,35 @@ function describeFailure(error: unknown): string {
     return "none of the answer's statements were supported by the sources";
   }
   return "the answer stage failed unexpectedly";
+}
+
+/** `N lookups` (or `N other lookups` with `other `), with the singular for one. */
+function countLookups(count: number, other = ""): string {
+  return `${count} ${other}${count === 1 ? "lookup" : "lookups"}`;
+}
+
+/** Passes a status to the callback; an error it throws is ignored. */
+function tell(onStatus: ((text: string) => void) | undefined, text: string): void {
+  try {
+    onStatus?.(text);
+  } catch (error) {
+    logger.debug(`Search status callback failed: ${String(error)}`);
+  }
+}
+
+/**
+ * The key of a lookup: the JSON of its options with the keys sorted at every
+ * level. Functions and `undefined` values are left out, as JSON leaves them out.
+ */
+function lookupKey(options: RankedSearchOptions): string {
+  return JSON.stringify(options, (_key, value: unknown) => {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+      return value;
+    }
+    return Object.fromEntries(
+      Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    );
+  });
 }
 
 /** Whether `SearchTool` accepts the limit. */

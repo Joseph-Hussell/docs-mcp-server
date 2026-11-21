@@ -34,6 +34,10 @@ export const LIBRARIAN_DEFAULT_CONFIG = {
   timeoutMs: 60_000,
   /** Pause after the model was unreachable or too slow (ms). */
   retryAfterMs: 30_000,
+  /** Answers written at once; the others wait in line. */
+  maxConcurrency: 2,
+  /** Longest wait in line before a lookup returns its results with a busy note (ms). */
+  maxWaitMs: 30_000,
 };
 
 /**
@@ -96,6 +100,18 @@ export const librarianConfigSchema = z
       .int()
       .min(0)
       .default(LIBRARIAN_DEFAULT_CONFIG.retryAfterMs),
+    maxConcurrency: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(64)
+      .default(LIBRARIAN_DEFAULT_CONFIG.maxConcurrency),
+    maxWaitMs: z.coerce
+      .number()
+      .int()
+      .min(0)
+      .max(600_000)
+      .default(LIBRARIAN_DEFAULT_CONFIG.maxWaitMs),
   })
   .default(LIBRARIAN_DEFAULT_CONFIG);
 

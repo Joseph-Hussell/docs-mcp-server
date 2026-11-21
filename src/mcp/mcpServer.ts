@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { type AnswerHeaderState, rankingHeader } from "../decision/rankingHeader";
+import { startProgress } from "../fork/progress";
 import { serializeAnswer } from "../librarian/answerFormat";
 import { noLibraryResponse } from "../libraries/noLibraryResponse";
 import { formatIndexReport } from "../pageChecks/formatIndexReport";
@@ -540,7 +541,7 @@ function createMcpServerInstance(
         destructiveHint: false,
       },
     },
-    async ({ library, version, query, limit, ranking, format }) => {
+    async ({ library, version, query, limit, ranking, format }, extra) => {
       // Track MCP tool usage
       telemetry.track(TelemetryEvent.TOOL_USED, {
         tool: "search_docs",
@@ -551,6 +552,8 @@ function createMcpServerInstance(
         limit,
       });
 
+      // Fork: progress notifications while the call waits for the answer model.
+      const progress = startProgress(extra);
       try {
         const result = await tools.resolvingSearch.execute({
           library,
@@ -560,6 +563,7 @@ function createMcpServerInstance(
           ranking,
           format,
           exactMatch: false, // Always false for MCP interface
+          onStatus: progress.status,
         });
         if (result.kind === "no-library") {
           return createResponse(noLibraryResponse(result.reason, result.candidates));
@@ -625,6 +629,8 @@ ${r.content}\n`,
         );
       } catch (error) {
         return createError(error);
+      } finally {
+        progress.stop();
       }
     },
   );

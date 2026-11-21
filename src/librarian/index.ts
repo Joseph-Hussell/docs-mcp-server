@@ -31,6 +31,8 @@ export type {
   LibrarianSearchSettings,
 } from "./LibrarianSearchTool";
 export { LibrarianSearchTool } from "./LibrarianSearchTool";
+export type { GateAcquireOptions, GatePriority, GateTicket } from "./ModelGate";
+export { answerModelGate, GateBusyError, ModelGate } from "./ModelGate";
 export { DEFAULT_LIBRARIAN_PROMPT } from "./prompt";
 export * from "./types";
 
@@ -92,6 +94,8 @@ export function createAnswerStage(
       sourceLimit: settings.sourceLimit,
       timeoutMs: settings.timeoutMs,
       retryAfterMs: settings.retryAfterMs,
+      maxConcurrency: settings.maxConcurrency,
+      maxWaitMs: settings.maxWaitMs,
     },
   };
 }

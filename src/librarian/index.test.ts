@@ -23,6 +23,24 @@ describe("createAnswerStage", () => {
     expect(createAnswerStage({ librarian: LIBRARIAN_DEFAULT_CONFIG }, null)).toBeNull();
   });
 
+  it("takes the line settings from the configuration", () => {
+    vi.spyOn(logger, "info").mockImplementation(() => undefined);
+
+    const stage = createAnswerStage(
+      {
+        librarian: {
+          ...LIBRARIAN_DEFAULT_CONFIG,
+          model: "openai:test-model",
+          maxConcurrency: 1,
+          maxWaitMs: 5000,
+        },
+      },
+      null,
+    );
+
+    expect(stage?.settings).toMatchObject({ maxConcurrency: 1, maxWaitMs: 5000 });
+  });
+
   it("reports a model that cannot be created as not configured and logs it once", async () => {
     const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
     vi.spyOn(logger, "info").mockImplementation(() => undefined);

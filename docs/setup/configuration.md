@@ -482,6 +482,8 @@ Settings for the optional answer stage of the `search_docs` MCP tool, which has 
 | `supportThreshold` | `0.5` | With a decision model: probability of support, from 0 to 1, under which a statement of the answer is removed. |
 | `timeoutMs` | `60000` | Deadline for the stage (ms). When it passes, the results come back with a note. |
 | `retryAfterMs` | `30000` | After the model was unreachable or missed the deadline, the stage is skipped for this long (ms) and then tried again. |
+| `maxConcurrency` | `2` | Answers written at the same time, from 1 to 64; further lookups wait in line. On a server that writes context lines, their requests take places in the same line, behind waiting answers. Set it to `1` for a model server that serves one request at a time. |
+| `maxWaitMs` | `30000` | Longest wait in line (ms), from 0 to 600000. A lookup that would wait longer returns its results with a note that the answer model is busy, without pausing the stage. `0` never waits. The deadline (`timeoutMs`) starts when writing starts. |
 
 ### Libraries (`libraries`)
 
@@ -532,7 +534,7 @@ Settings for the background pass that has the answer model (`librarian.model`) w
 
 | Option | Default | Description |
 |:-------|:--------|:------------|
-| `maxConcurrency` | `2` | Requests to the answer model in flight at the same time, from 0 to 16. `0` turns the pass off. Keep it below the model server's slots, so that `search_docs` answers have capacity while lines are written. |
+| `maxConcurrency` | `2` | Requests to the answer model in flight at the same time, from 0 to 16. `0` turns the pass off. Each request also takes a place in the answer model's line, so on a server that writes the lines itself at most the smaller of this and `librarian.maxConcurrency` are in flight, and waiting `search_docs` answers get a free place first. |
 | `timeoutMs` | `300000` | Deadline of one request (ms), from 5000 to 1800000. A request that misses it leaves its chunks without a line. |
 | `retryAfterMs` | `60000` | After a failed or late request, the pass waits this long (ms), from 0 to 3600000, and then continues with the next part of the library. |
 | `maxOutputTokens` | `4000` | Most tokens in one reply, from 500 to 32000. One reply carries up to 40 lines. |

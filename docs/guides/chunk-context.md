@@ -61,7 +61,7 @@ The model is asked for one line of at most 30 words per chunk that says what the
 
 The pass never fails a job, stops the server or changes a search response. A request that fails or misses `chunkContext.timeoutMs` (5 minutes by default) leaves its chunks with their current embeddings; the worker that sent it waits `chunkContext.retryAfterMs` (1 minute) and continues with the next part. After three failed parts in a row the pass stops, so a model that is down does not produce a failed request for every page. The failed chunks are sent again at the next pass of the version: after the next job of it completes or the next start of the server. When the server stops during a pass, the lines written so far stay and only chunks without a line are sent after the restart. Errors are logged with their kind and status; the model's address is never logged.
 
-At most `chunkContext.maxConcurrency` requests are in flight (2 by default). A llama.cpp server started with 4 slots keeps 2 for `search_docs` answers. `0` turns the pass off.
+Each request takes a place in the answer model's line, the same line written answers wait in (see [Lookups Waiting in Line](librarian.md#lookups-waiting-in-line)). On a server that writes the lines itself, at most the smaller of `chunkContext.maxConcurrency` (2 by default) and `librarian.maxConcurrency` (2 by default) requests are in flight, and context lines and written answers together never exceed `librarian.maxConcurrency`. A waiting `search_docs` answer gets a free place before the next context-line request, and a request's deadline starts when it gets its place. `0` turns the pass off.
 
 ## The Report Line
 

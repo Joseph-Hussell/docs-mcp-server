@@ -8,7 +8,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
-import { createMcpHandler, type McpServer } from "@modelcontextprotocol/server";
+import {
+  createMcpHandler,
+  type McpServer,
+  type Progress,
+} from "@modelcontextprotocol/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionRanker } from "../decision/DecisionRanker";
 import {
@@ -17,8 +21,10 @@ import {
   RankedSearchTool,
 } from "../decision/RankedSearchTool";
 import type { DecisionClient } from "../decision/types";
+import { startProgress } from "../fork/progress";
 import type { LibrarianAnswerer } from "../librarian/LibrarianAnswerer";
 import { type AnswerStage, LibrarianSearchTool } from "../librarian/LibrarianSearchTool";
+import { ModelGate } from "../librarian/ModelGate";
 import { type LibrarianAnswer, LibrarianUnavailableError } from "../librarian/types";
 import type { LibrariesSettings } from "../libraries/config";
 import type { LibraryDirectory, LibraryInfo } from "../libraries/LibraryDirectory";
@@ -35,6 +41,12 @@ vi.mock("../telemetry", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../telemetry")>()),
   telemetry: { track: vi.fn() },
 }));
+
+// The real progress, wrapped so a test can see that the handler stops it.
+vi.mock("../fork/progress", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../fork/progress")>();
+  return { ...actual, startProgress: vi.fn(actual.startProgress) };
+});
 
 const mockConfig = {
   app: { readOnly: false },
@@ -617,7 +629,13 @@ describe("search_docs answers", () => {
     const writeFn = vi.fn(write);
     const answerStage: AnswerStage = {
       answerer: { answer: writeFn } as unknown as LibrarianAnswerer,
-      settings: { sourceLimit: 5, timeoutMs: 1000, retryAfterMs: 30_000 },
+      settings: {
+        sourceLimit: 5,
+        timeoutMs: 1000,
+        retryAfterMs: 30_000,
+        maxConcurrency: 2,
+        maxWaitMs: 30_000,
+      },
     };
     const stage: DecisionStage | null =
       answerProbability === undefined
@@ -750,6 +768,105 @@ describe("search_docs answers", () => {
 
     expect(write).not.toHaveBeenCalled();
     expect(text).toBe(blocks);
+  });
+});
+
+describe("search_docs progress", () => {
+  const twoResults = {
+    results: [
+      { url: "https://docs.example.com/a", content: "alpha", score: 0.9 },
+      { url: "https://docs.example.com/b", content: "beta", score: 0.8 },
+    ],
+  };
+  const separator = "-".repeat(60);
+  const upstreamText =
+    `\n${separator}\nResult 1: https://docs.example.com/a\n\nalpha\n` +
+    `\n${separator}\nResult 2: https://docs.example.com/b\n\nbeta\n`;
+  const answer: LibrarianAnswer = {
+    status: "answered",
+    kind: "howto",
+    answer: "Use alpha [1].",
+    code: [],
+    caveats: [],
+    sources: [{ n: 1, url: "https://docs.example.com/a" }],
+    readMore: [],
+  };
+
+  /** A server whose search_docs uses `librarianSearch` without a decision model. */
+  function serverOver(librarianSearch: LibrarianSearchTool): McpServer {
+    const tools = {
+      ...mockTools,
+      librarianSearch,
+      resolvingSearch: resolvingOver(librarianSearch),
+    } as McpServerTools;
+    return createMcpServerFactory(tools, mockConfig)();
+  }
+
+  it("responds byte for byte as before without an answer model when the client asks for progress", async () => {
+    vi.mocked(mockTools.search.execute).mockResolvedValueOnce(twoResults);
+    const progress: Progress[] = [];
+    const client = await connectClient(createServer(mockConfig));
+
+    const result = await client.callTool(
+      { name: "search_docs", arguments: { library: "neon", query: "branches" } },
+      { onprogress: (update) => progress.push(update) },
+    );
+
+    expect((result.content as Array<{ text: string }>)[0].text).toBe(upstreamText);
+    expect(progress).toEqual([]);
+  });
+
+  it("stops the progress when the search throws", async () => {
+    const stop = vi.fn();
+    vi.mocked(startProgress).mockImplementationOnce(() => ({ status: () => {}, stop }));
+    vi.mocked(mockTools.search.execute).mockRejectedValueOnce(new Error("search failed"));
+    const client = await connectClient(createServer(mockConfig));
+
+    const result = await client.callTool({
+      name: "search_docs",
+      arguments: { library: "neon", query: "branches" },
+    });
+
+    expect(result.isError).toBe(true);
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it("sends a progress notification naming the wait to a client that asked for progress", async () => {
+    const gate = new ModelGate();
+    const held = await gate.acquire({ priority: "answer", capacity: 1 });
+    const answerStage: AnswerStage = {
+      answerer: { answer: vi.fn(async () => answer) } as unknown as LibrarianAnswerer,
+      settings: {
+        sourceLimit: 5,
+        timeoutMs: 1000,
+        retryAfterMs: 30_000,
+        maxConcurrency: 1,
+        maxWaitMs: 30_000,
+      },
+    };
+    const librarianSearch = new LibrarianSearchTool(
+      mockTools.rankedSearch,
+      () => answerStage,
+      undefined,
+      gate,
+    );
+    vi.mocked(mockTools.search.execute).mockResolvedValueOnce(twoResults);
+    const messages: Array<string | undefined> = [];
+    const client = await connectClient(serverOver(librarianSearch));
+
+    const calling = client.callTool(
+      { name: "search_docs", arguments: { library: "neon", query: "branches" } },
+      { onprogress: (update) => messages.push(update.message) },
+    );
+    await vi.waitFor(() => expect(messages.length).toBeGreaterThan(0));
+    held.release();
+    const result = await calling;
+
+    expect(result.isError).toBeFalsy();
+    expect(messages).toEqual([
+      "waiting for the answer model, 1 lookup ahead",
+      "writing the answer",
+    ]);
   });
 });
 
@@ -973,7 +1090,13 @@ describe("search_docs CHECKED line", () => {
             answerer: {
               answer: vi.fn(async () => answer),
             } as unknown as LibrarianAnswerer,
-            settings: { sourceLimit: 5, timeoutMs: 1000, retryAfterMs: 30_000 },
+            settings: {
+              sourceLimit: 5,
+              timeoutMs: 1000,
+              retryAfterMs: 30_000,
+              maxConcurrency: 2,
+              maxWaitMs: 30_000,
+            },
           };
     const rankedSearch = new RankedSearchTool(mockTools.search, () => stage);
     const librarianSearch = new LibrarianSearchTool(rankedSearch, () => answerStage);
@@ -1301,6 +1424,31 @@ describe("MCP Server instructions", () => {
       }
     },
   );
+
+  it.each([
+    { mode: "normal", config: mockConfig },
+    { mode: "read-only", config: mockReadOnlyConfig },
+  ])(
+    "tells agents to wait for the response of search_docs ($mode mode)",
+    async ({ config }) => {
+      const client = await connectClient(createServer(config));
+
+      expect(client.getInstructions()).toContain(
+        "Wait for the response instead of sending the call again.",
+      );
+    },
+  );
+
+  it.each([
+    { mode: "normal", config: mockConfig },
+    { mode: "read-only", config: mockReadOnlyConfig },
+  ])("tells agents when to skip the written answer ($mode mode)", async ({ config }) => {
+    const client = await connectClient(createServer(config));
+
+    expect(client.getInstructions()).toContain(
+      "set format to excerpts on the call: it skips the written answer",
+    );
+  });
 });
 
 describe("resolveServerInstructions", () => {
