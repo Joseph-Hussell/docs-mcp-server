@@ -25,6 +25,15 @@ A written answer SHALL consist of these sections in this order: `STATUS:`, `KIND
 - **THEN** all seven sections SHALL be present
 - **AND** `CODE:` MAY be `none`
 
+#### Scenario: Source number line wrapped in quotes
+- **WHEN** the line before a code block in `CODE:` holds a source number wrapped in quotes or backticks, such as `"[1]"`
+- **THEN** that line SHALL be read as source number 1
+
+#### Scenario: Code block without a fence
+- **WHEN** `CODE:` holds a source number line followed by lines of code with no fence
+- **THEN** the lines up to the next source number line or the end of the section SHALL be read as that source's code block
+- **AND** the returned answer SHALL show the block inside a fence
+
 ### Requirement: Status and kind
 `STATUS:` SHALL be one of `answered` (the sources fully answer the query), `partial` (they answer part of it) or `not_found` (they do not answer it). `KIND:` SHALL be one of `howto`, `concept`, `reference`, `capability`, `troubleshoot`, `compare` or `other`, naming the kind of question asked.
 

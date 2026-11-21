@@ -109,6 +109,61 @@ describe("parseAnswer", () => {
     expect(() => parseAnswer(reply)).toThrow(LibrarianFormatError);
   });
 
+  it.each([
+    ["double quotes", '"[1]"'],
+    ["single quotes", "'[1]'"],
+    ["backticks", "`[1]`"],
+  ])("reads a source number line wrapped in %s", (_wrapping, numberLine) => {
+    const reply = NONE_SECTIONS.replace(
+      "CODE:\nnone",
+      `CODE:\n${numberLine}\n\`\`\`js\nsupabase.removeChannel(channel)\n\`\`\``,
+    );
+
+    expect(parseAnswer(reply).code).toEqual([
+      { source: 1, block: "```js\nsupabase.removeChannel(channel)\n```" },
+    ]);
+  });
+
+  it("reads unfenced code after a source number line as that source's block", () => {
+    const reply = NONE_SECTIONS.replace(
+      "CODE:\nnone",
+      "CODE:\n[1]\n\nimport json\n\nprint(json.dumps(data))\n",
+    );
+
+    expect(parseAnswer(reply).code).toEqual([
+      { source: 1, block: "```\nimport json\n\nprint(json.dumps(data))\n```" },
+    ]);
+  });
+
+  it("starts a new unfenced block at the next source number line", () => {
+    const reply = NONE_SECTIONS.replace(
+      "CODE:\nnone",
+      "CODE:\n[1]\nconst a = 1\n\n[2]\nconst b = 2",
+    );
+
+    expect(parseAnswer(reply).code).toEqual([
+      { source: 1, block: "```\nconst a = 1\n```" },
+      { source: 2, block: "```\nconst b = 2\n```" },
+    ]);
+  });
+
+  it("leaves prose between a source number line and a fenced block out of the block", () => {
+    const reply = NONE_SECTIONS.replace(
+      "CODE:\nnone",
+      "CODE:\n[1]\nRemove the channel:\n```js\nsupabase.removeChannel(channel)\n```",
+    );
+
+    expect(parseAnswer(reply).code).toEqual([
+      { source: 1, block: "```js\nsupabase.removeChannel(channel)\n```" },
+    ]);
+  });
+
+  it("reads no block from unfenced lines without a source number line", () => {
+    const reply = NONE_SECTIONS.replace("CODE:\nnone", "CODE:\nconst a = 1");
+
+    expect(parseAnswer(reply).code).toEqual([]);
+  });
+
   it("does not read a header inside a code block as a section", () => {
     const reply = WELL_FORMED.replace(
       "supabase.removeChannel(channel)",
@@ -160,5 +215,13 @@ describe("serializeAnswer", () => {
     expect(text).toContain("CODE:\nnone");
     expect(text).toContain("CAVEATS:\nnone");
     expect(text).toContain("READ_MORE:\nnone");
+  });
+
+  it("writes an unfenced code block inside fences", () => {
+    const reply = NONE_SECTIONS.replace("CODE:\nnone", "CODE:\n[1]\nconst a = 1");
+
+    expect(serializeAnswer(parseAnswer(reply))).toContain(
+      "CODE:\n[1]\n```\nconst a = 1\n```",
+    );
   });
 });

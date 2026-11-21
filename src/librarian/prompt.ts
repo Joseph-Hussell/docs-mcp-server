@@ -45,7 +45,7 @@ ANSWER:
 <the answer, with [n] citations>
 
 CODE:
-<"[n]" on its own line, then a verbatim code block from that source; at most two; or "none">
+<[n] on its own line, then a verbatim code block from that source; at most two; or "none">
 
 CAVEATS:
 <prerequisites, version notes, deprecations, conflicts between sources, or what is missing; "none" if there are none>

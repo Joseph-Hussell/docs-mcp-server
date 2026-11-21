@@ -51,8 +51,11 @@ const HEADER = /^\s*(STATUS|KIND|ANSWER|CODE|CAVEATS|SOURCES|READ_MORE):(.*)$/;
 const FENCE = /^\s*```/;
 /** A line that only closes a fenced code block. */
 const CLOSING_FENCE = /^\s*```\s*$/;
-/** A line holding only a source number, `[n]`. */
-const SOURCE_NUMBER_LINE = /^\s*\[(\d+)\]\s*$/;
+/**
+ * A line holding only a source number, `[n]`, optionally wrapped in double quotes,
+ * single quotes or backticks, as in `"[n]"`: a model may copy quotes from a format line.
+ */
+const SOURCE_NUMBER_LINE = /^\s*["'`]?\[(\d+)\]["'`]?\s*$/;
 /** A bullet at the start of a line. */
 const BULLET = /^\s*(?:[-*•]|\d+[.)])\s+/;
 /** The value `none`, as a whole section. */
@@ -194,7 +197,12 @@ function parseAnswerText(lines: string[]): string {
   return NONE.test(text) ? "" : text;
 }
 
-/** The CODE blocks, each preceded by a `[n]` line. */
+/**
+ * The CODE blocks, each after a `[n]` line, which may be wrapped in quotes or backticks.
+ * A block is either fenced, or the unfenced lines from the `[n]` line up to the next
+ * `[n]` line or the end of the section, stored inside plain fences. Lines between a
+ * `[n]` line and a fence, and lines with no `[n]` line before them, are ignored.
+ */
 function parseCode(lines: string[]): LibrarianAnswer["code"] {
   if (NONE.test(sectionText(lines))) {
     return [];
@@ -202,6 +210,14 @@ function parseCode(lines: string[]): LibrarianAnswer["code"] {
   const code: LibrarianAnswer["code"] = [];
   let source: number | undefined;
   let block: string[] | undefined;
+  let unfenced: string[] = [];
+  const addUnfenced = (): void => {
+    const fenced = fenceLines(unfenced);
+    if (source !== undefined && fenced !== undefined) {
+      code.push({ source, block: fenced });
+    }
+    unfenced = [];
+  };
   for (const line of lines) {
     if (block) {
       block.push(line);
@@ -217,18 +233,35 @@ function parseCode(lines: string[]): LibrarianAnswer["code"] {
     }
     const number = SOURCE_NUMBER_LINE.exec(line);
     if (number) {
+      addUnfenced();
       source = Number(number[1]);
     } else if (FENCE.test(line)) {
       if (source === undefined) {
         throw new LibrarianFormatError("a CODE block has no source number");
       }
+      unfenced = [];
       block = [line];
+    } else if (source !== undefined) {
+      unfenced.push(line);
     }
   }
   if (block) {
     throw new LibrarianFormatError("a CODE block has no closing fence");
   }
+  addUnfenced();
   return code;
+}
+
+/** Lines of code inside plain fences, without outer blank lines; undefined when all are blank. */
+function fenceLines(lines: string[]): string | undefined {
+  const isBlank = (line: string): boolean => line.trim() === "";
+  const start = lines.findIndex((line) => !isBlank(line));
+  if (start === -1) {
+    return undefined;
+  }
+  let end = lines.length;
+  while (isBlank(lines[end - 1])) end--;
+  return ["```", ...lines.slice(start, end), "```"].join("\n");
 }
 
 /** The section's non-blank lines without bullets; empty for `none`. */

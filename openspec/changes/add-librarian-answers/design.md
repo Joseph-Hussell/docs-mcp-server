@@ -75,6 +75,14 @@ Unreachable model, timeout, a second malformed reply, or every statement removed
 
 The prompt is a string constant in a module, so the build needs no asset handling. `librarian.promptFile` names a file that replaces it, for tuning without a rebuild.
 
+### Decision 9: A quoted source number line is a source number
+
+The prompt's format line for `CODE:` once showed the source number in quotes, and a local model copied them, writing `"[1]"` above its code block; the reader rejected the reply and the written answer was lost. The reader accepts a source number line wrapped in double quotes, single quotes or backticks, and the format line shows the number without quotes.
+
+### Decision 10: Unfenced code after a source number is a code block
+
+A local model (Qwen3.6-35B) writes the code under its `[n]` line in `CODE:` without a fence; ignoring those lines loses the code with no notice. The reader takes the lines up to the next source number line or the end of the section as that source's code block and stores it inside a fence. The check that every line appears in the cited source still applies, so prose mistaken for code is removed with the usual caveat. Lines before a fence and lines with no source number before them stay ignored.
+
 ## Program Design
 
 ```
