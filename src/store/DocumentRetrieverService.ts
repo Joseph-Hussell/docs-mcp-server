@@ -134,6 +134,12 @@ export class DocumentRetrieverService {
 
     const content = strategy.assembleContent(selectedChunks);
 
+    // Fork: what matched, for the decision ranker. The best-scoring chunk, the
+    // earliest in page order on a tie.
+    const best = bestChunk(initialChunks);
+    const title = initialChunks[0]?.title;
+    const headingPath = best?.metadata.path;
+
     return {
       url,
       contentUrl,
@@ -145,6 +151,9 @@ export class DocumentRetrieverService {
       ...(selectedChunks.some((chunk) => chunk.metadata.agentText === true)
         ? { agentText: true }
         : {}),
+      ...(best === undefined ? {} : { matchedText: best.content }),
+      ...(typeof title === "string" && title !== "" ? { title } : {}),
+      ...(Array.isArray(headingPath) && headingPath.length > 0 ? { headingPath } : {}),
     };
   }
 
@@ -195,4 +204,24 @@ export class DocumentRetrieverService {
 
     return clusters;
   }
+}
+
+/**
+ * The highest-scoring chunk; on a tie, the one with the lowest `sort_order`.
+ * Undefined for no chunks.
+ */
+function bestChunk(
+  chunks: (DbPageChunk & DbChunkRank)[],
+): (DbPageChunk & DbChunkRank) | undefined {
+  let best: (DbPageChunk & DbChunkRank) | undefined;
+  for (const chunk of chunks) {
+    if (
+      best === undefined ||
+      chunk.score > best.score ||
+      (chunk.score === best.score && chunk.sort_order < best.sort_order)
+    ) {
+      best = chunk;
+    }
+  }
+  return best;
 }

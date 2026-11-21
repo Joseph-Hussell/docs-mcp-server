@@ -76,6 +76,29 @@ describe("search command", () => {
     expect(stdoutWriteMock).toHaveBeenCalledWith("[]\n");
   });
 
+  it("leaves the matched text, title and heading path out of its output", async () => {
+    const result = {
+      url: "https://docs.example.com/a",
+      content: "Create a branch.",
+      score: 0.9,
+      matchedText: "Create a branch.",
+      title: "Branches",
+      headingPath: ["Guide", "Branches"],
+    };
+    vi.mocked(SearchTool).mockImplementationOnce(function () {
+      return { execute: vi.fn(async () => ({ results: [result] })) };
+    } as unknown as typeof SearchTool);
+    const parser = yargs().scriptName("test");
+    createSearchCommand(parser);
+
+    await parser.parse(["search", "react", "branches"]);
+
+    const printed = stdoutWriteMock.mock.calls.map(([chunk]) => String(chunk)).join("");
+    expect(JSON.parse(printed)).toEqual([
+      { url: "https://docs.example.com/a", content: "Create a branch.", score: 0.9 },
+    ]);
+  });
+
   it("sends the query length to telemetry instead of the query", async () => {
     const parser = yargs().scriptName("test");
     createSearchCommand(parser);

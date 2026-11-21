@@ -11,7 +11,7 @@ For each `search_docs` call, the stage:
 1. retrieves `librarian.sourceLimit` results (5 by default), or the caller's `limit` when that is larger, in the decision model's order when one is configured (see [Decision Model](decision-model.md));
 2. stops when there are no results, or when the decision model says the answer is not in them: the model is not asked, and the response is the decision stage's;
 3. with a decision model, classifies the kind of question (how-to, concept, reference, capability, troubleshooting, comparison, other) from the question alone;
-4. sends the question, the library, the version, the kind when classified, and the first `sourceLimit` results to the answer model in one request, each result cut to `sourceChars` characters and all of them together to `totalChars`;
+4. sends the question, the library, the version, the kind when classified, and the first `sourceLimit` results to the answer model in one request, each result cut to `sourceChars` characters (see [Long Sources](#long-sources)) and all of them together to `totalChars`;
 5. parses the reply, and asks once more when the reply does not have the required structure;
 6. checks the answer against the results (see [What Is Checked](#what-is-checked)) and returns it.
 
@@ -37,6 +37,12 @@ flowchart TD
 ```
 
 A caller asks for results instead of an answer with `format: "excerpts"` on `search_docs`; the stage is then skipped and the model is not asked. The default is `format: "auto"`.
+
+## Long Sources
+
+By default the model reads the first `librarian.sourceChars` characters of each result. With `librarian.sourceAnchor: match`, a longer result is given as the `sourceChars` characters that start at its best-matching chunk, the chunk that scored highest in the search, moved back near the end of the result so they stay full. A result whose chunk is unknown or not found in it is cut from the start. The code check and the statement check read the same text, and `totalChars` applies to it.
+
+`match` is the measured value: on 42 answerable questions it raised the answers citing the right page from 34 to 37 and the complete answers from 35 to 39, at the same answer model time. The code default stays `start`. [Decision Model](decision-model.md#measured-values) lists the decision values measured with it.
 
 ## The Answer
 
@@ -174,6 +180,8 @@ Every such lookup is a paid request to the provider. An agent that searches in a
 ## Logs and Telemetry
 
 The question, the results and the answer are not logged at the info level and never reach telemetry. Debug logs carry the time a lookup took and the answer's status. The key is never logged.
+
+`librarian.traceFile` names a file to which every lookup that reaches the stage appends one JSON line: how it ended, the verdict, the time of each step, each source with its pick probability and the text the model read, the model's reply, the statements with their support probabilities, the answer returned and the settings applied. A line holds the query, documentation text, the model's reply and the answer; it never holds a key. The write is fire-and-forget: it never fails or delays a lookup, a failed write is logged once per file, and with the setting empty nothing is collected.
 
 ## The Prompt
 

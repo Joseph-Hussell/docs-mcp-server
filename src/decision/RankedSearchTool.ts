@@ -14,6 +14,11 @@ import type {
 import { logger } from "../utils/logger";
 import type { DecisionRanker, RankOutcome } from "./DecisionRanker";
 import {
+  appendDecisionTrace,
+  type DecisionTraceCandidate,
+  type DecisionTraceRecord,
+} from "./trace";
+import {
   type DecisionClient,
   DecisionResponseError,
   DecisionUnavailableError,
@@ -79,6 +84,13 @@ export interface RankedSearchResult extends SearchToolResult {
    * `alsoSearch` searched without an error. Absent when there are none.
    */
   alsoSearched?: string[];
+  /**
+   * Parallel to `results`: the pick's choice probability for each result,
+   * undefined for a result the pick did not read. Present when the report's
+   * mode is `ranked` and the ranker traced its candidates. Never printed; the
+   * answer stage chooses its sources by it.
+   */
+  pickProbabilities?: Array<number | undefined>;
 }
 
 /** Settings of the wrapper; see the `decision` configuration section. */
@@ -91,6 +103,11 @@ export interface RankedSearchSettings {
   timeoutMs: number;
   /** Pause after a failure (ms). */
   retryAfterMs: number;
+  /**
+   * File to append one trace line to per lookup that reaches the ranker;
+   * empty or absent writes none.
+   */
+  traceFile?: string;
 }
 
 /**
@@ -203,6 +220,7 @@ export class RankedSearchTool {
 
     const limit = searchOptions.limit ?? DEFAULT_LIMIT;
     const poolLimit = Math.max(limit, settings.poolSize);
+    const searchStarted = performance.now();
     const [primary, siblings] = await Promise.all([
       this.search.execute({ ...searchOptions, limit: poolLimit }),
       Promise.all(
@@ -223,6 +241,31 @@ export class RankedSearchTool {
     }
     const alsoSearched =
       searched.length > 0 ? { alsoSearched: searched.map((s) => s.library) } : {};
+    const searchMs = Math.round(performance.now() - searchStarted);
+    const traceFile = settings.traceFile ?? "";
+    const trace = (
+      returned: SearchToolResult["results"],
+      report: RankingReport,
+      outcome: RankOutcome | null,
+      error?: unknown,
+    ): void => {
+      if (traceFile === "") {
+        return;
+      }
+      void appendDecisionTrace(
+        traceFile,
+        traceRecord({
+          options: searchOptions,
+          pool: pool.results,
+          returned,
+          report,
+          outcome,
+          error,
+          searchMs,
+          totalMs: Math.round(performance.now() - searchStarted),
+        }),
+      );
+    };
 
     const started = Date.now();
     try {
@@ -241,26 +284,30 @@ export class RankedSearchTool {
       const ranked = outcome.ordered.slice(0, limit);
       const best = ranked[0];
       const complete = outcome.completeProbability;
+      const report: RankingReport = {
+        mode: "ranked",
+        verdict,
+        answerProbability: outcome.answerProbability,
+        ...(best === undefined
+          ? {}
+          : { bestSource: { url: best.url, probability: outcome.bestProbability } }),
+        ...(complete === undefined
+          ? {}
+          : {
+              allParts: {
+                verdict: complete >= ALL_PARTS_THRESHOLD ? "yes" : "no",
+                probability: complete,
+              },
+            }),
+      };
+      trace(ranked, report, outcome);
+      const pickProbabilities = pickProbabilitiesOf(ranked, pool.results, outcome);
       return {
         ...pool,
         results: ranked,
-        report: {
-          mode: "ranked",
-          verdict,
-          answerProbability: outcome.answerProbability,
-          ...(best === undefined
-            ? {}
-            : { bestSource: { url: best.url, probability: outcome.bestProbability } }),
-          ...(complete === undefined
-            ? {}
-            : {
-                allParts: {
-                  verdict: complete >= ALL_PARTS_THRESHOLD ? "yes" : "no",
-                  probability: complete,
-                },
-              }),
-        },
+        report,
         ...alsoSearched,
+        ...(pickProbabilities === undefined ? {} : { pickProbabilities }),
       };
     } catch (error) {
       const reason = describeFailure(error);
@@ -271,10 +318,13 @@ export class RankedSearchTool {
       logger.warn(`⚠️  Decision stage failed, returning search order: ${reason}`);
       logger.debug(`Decision stage error: ${String(error)}`);
       this.report({ ok: false, reason }, stage);
+      const returned = pool.results.slice(0, limit);
+      const report = searchOrder(reason);
+      trace(returned, report, null, error);
       return {
         ...pool,
-        results: pool.results.slice(0, limit),
-        report: searchOrder(reason),
+        results: returned,
+        report,
         ...alsoSearched,
       };
     }
@@ -334,6 +384,106 @@ export class RankedSearchTool {
       controller.abort();
     }
   }
+}
+
+/** What {@link traceRecord} builds one trace line from. */
+interface TraceInput {
+  options: SearchToolOptions;
+  /** The candidates given to the ranker, in search order. */
+  pool: SearchToolResult["results"];
+  /** The results returned to the caller. */
+  returned: SearchToolResult["results"];
+  report: RankingReport;
+  /** The ranker's outcome; null when it failed. */
+  outcome: RankOutcome | null;
+  /** The ranker's error, when it failed. */
+  error?: unknown;
+  searchMs: number;
+  totalMs: number;
+}
+
+/** Builds the trace line of one lookup that reached the ranker. */
+function traceRecord(input: TraceInput): DecisionTraceRecord {
+  const { options, pool, returned, report, outcome, error } = input;
+  const trace = outcome?.trace;
+  const finalRanks = new Map<SearchToolResult["results"][number], number>();
+  returned.forEach((result, index) => {
+    if (!finalRanks.has(result)) {
+      finalRanks.set(result, index + 1);
+    }
+  });
+  const candidates: DecisionTraceCandidate[] = pool.map((result, index) => {
+    const ranked = trace?.candidates[index];
+    return {
+      url: result.url,
+      searchRank: index + 1,
+      ...(ranked?.firstCutScore === undefined
+        ? {}
+        : { firstCutScore: ranked.firstCutScore }),
+      ...(ranked === undefined
+        ? {}
+        : {
+            firstCutRank: ranked.firstCutRank,
+            keepRank: ranked.keepRank,
+            kept: ranked.kept,
+          }),
+      ...(ranked?.pickProbability === undefined
+        ? {}
+        : { pickProbability: ranked.pickProbability }),
+      ...(ranked === undefined ? {} : { anchored: ranked.anchored }),
+      contentChars: result.content.length,
+      finalRank: finalRanks.get(result) ?? null,
+    };
+  });
+  return {
+    ts: new Date().toISOString(),
+    query: options.query,
+    library: options.library,
+    version: options.version ?? null,
+    poolSize: pool.length,
+    ...(trace === undefined ? {} : { settings: trace.settings }),
+    ms: {
+      search: input.searchMs,
+      firstCut: trace?.ms.firstCut ?? null,
+      pick: trace?.ms.pick ?? null,
+      total: input.totalMs,
+    },
+    ...(trace === undefined ? {} : { firstCut: trace.firstCut }),
+    ...(trace?.pick === undefined ? {} : { pick: trace.pick }),
+    candidates,
+    answerProbability: outcome?.answerProbability ?? null,
+    bestProbability: outcome?.bestProbability ?? null,
+    verdict: report.verdict ?? null,
+    mode: report.mode,
+    ...(outcome === null
+      ? { error: error instanceof Error ? error.message : String(error) }
+      : {}),
+  };
+}
+
+/**
+ * The pick's probability for each returned result, from the ranker's trace,
+ * whose candidates are in pool order; undefined when the ranker traced nothing.
+ */
+function pickProbabilitiesOf(
+  returned: SearchToolResult["results"],
+  pool: SearchToolResult["results"],
+  outcome: RankOutcome,
+): Array<number | undefined> | undefined {
+  const candidates = outcome.trace?.candidates;
+  if (candidates === undefined) {
+    return undefined;
+  }
+  const probabilities = new Map<
+    SearchToolResult["results"][number],
+    number | undefined
+  >();
+  pool.forEach((result, index) => {
+    if (!probabilities.has(result)) {
+      probabilities.set(result, candidates[index]?.pickProbability);
+    }
+  });
+  return returned.map((result) => probabilities.get(result));
 }
 
 /** A report for results returned in search order. */

@@ -3,7 +3,10 @@
  * fail-open and the pause after a failure.
  */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keywordFallbackNote, recordKeywordFallback } from "../queryEmbedding";
 import { LibraryNotFoundInStoreError } from "../store/errors";
 import type { StoreSearchResult } from "../store/types";
@@ -16,6 +19,7 @@ import {
   type RankedSearchSettings,
   RankedSearchTool,
 } from "./RankedSearchTool";
+import type { DecisionTraceRecord } from "./trace";
 import {
   type DecisionClient,
   DecisionResponseError,
@@ -682,5 +686,227 @@ describe("RankedSearchTool every part of the question", () => {
     };
 
     expect(await run(0.05)).toEqual(await run(0.99));
+  });
+});
+
+describe("RankedSearchTool trace file", () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "ranked-trace-"));
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** The records written to `file`, once it has `count` lines. */
+  async function records(file: string, count = 1): Promise<DecisionTraceRecord[]> {
+    return vi.waitFor(() => {
+      const lines = fs.readFileSync(file, "utf8").trim().split("\n");
+      expect(lines).toHaveLength(count);
+      return lines.map((line) => JSON.parse(line) as DecisionTraceRecord);
+    });
+  }
+
+  /** The tuning settings the tracing ranker reports. */
+  const traceSettings = {
+    excerptAnchor: "match",
+    includeHeadings: true,
+    keepRule: "fused",
+    firstCutAttention: "",
+    pickAttention: "causal",
+    verdictAttention: "",
+  } as const;
+
+  /**
+   * A ranker that reverses three candidates after a first cut that keeps the
+   * last two, reporting a trace of both steps.
+   */
+  function tracingRanker() {
+    const rank = vi.fn(
+      async (_query: string, candidates: StoreSearchResult[]): Promise<RankOutcome> => ({
+        ordered: [...candidates].reverse(),
+        answerProbability: 0.81,
+        bestProbability: 0.7,
+        trace: {
+          settings: traceSettings,
+          ms: { firstCut: 12, pick: 34 },
+          firstCut: { requests: 3, inputTokens: 300, shortened: 0 },
+          pick: {
+            inputTokens: 900,
+            processedTokens: 900,
+            shortened: false,
+            attentionMode: "bidirectional",
+            noneProbability: 0.1,
+            latencyMs: 40,
+          },
+          candidates: [
+            {
+              firstCutScore: 0.2,
+              firstCutRank: 3,
+              keepRank: 3,
+              kept: false,
+              anchored: false,
+              contentChars: 2,
+            },
+            {
+              firstCutScore: 1.5,
+              firstCutRank: 2,
+              keepRank: 1,
+              kept: true,
+              pickProbability: 0.2,
+              anchored: true,
+              contentChars: 2,
+            },
+            {
+              firstCutScore: 2.5,
+              firstCutRank: 1,
+              keepRank: 2,
+              kept: true,
+              pickProbability: 0.7,
+              anchored: true,
+              contentChars: 2,
+            },
+          ],
+        },
+      }),
+    );
+    return { ranker: { rank } as unknown as DecisionRanker, rank };
+  }
+
+  it("returns the pick probability of each result beside the results", async () => {
+    const stage = stageOf(tracingRanker().ranker);
+    const tool = new RankedSearchTool(fakeSearch(3).tool, () => stage);
+
+    const result = await tool.execute({ ...request, limit: 3 });
+
+    expect(urls(result.results)).toEqual(["r3", "r2", "r1"]);
+    expect(result.pickProbabilities).toEqual([0.7, 0.2, undefined]);
+  });
+
+  it("returns no pick probabilities in search order or without a ranker trace", async () => {
+    const cases: Array<[label: string, stage: DecisionStage]> = [
+      ["fall-back", stageOf(failingRanker(new DecisionUnavailableError("down")).ranker)],
+      ["no trace", stageOf(fakeRanker().ranker)],
+    ];
+
+    for (const [label, stage] of cases) {
+      const result = await new RankedSearchTool(fakeSearch(3).tool, () => stage).execute(
+        request,
+      );
+
+      expect.soft(result, label).not.toHaveProperty("pickProbabilities");
+    }
+  });
+
+  it("appends a record of the lookup when the setting is on", async () => {
+    const file = path.join(dir, "trace.jsonl");
+    const stage = stageOf(tracingRanker().ranker, { traceFile: file });
+    const tool = new RankedSearchTool(fakeSearch(3).tool, () => stage);
+
+    await tool.execute({ ...request, version: "1.2", limit: 2 });
+
+    const [record] = await records(file);
+    expect(record).toMatchObject({
+      query: request.query,
+      library: "neon",
+      version: "1.2",
+      poolSize: 3,
+      firstCut: { requests: 3, inputTokens: 300, shortened: 0 },
+      pick: {
+        inputTokens: 900,
+        attentionMode: "bidirectional",
+        noneProbability: 0.1,
+        latencyMs: 40,
+      },
+      settings: traceSettings,
+      answerProbability: 0.81,
+      bestProbability: 0.7,
+      verdict: "yes",
+      mode: "ranked",
+    });
+    expect(record.ms).toMatchObject({ firstCut: 12, pick: 34 });
+    expect(record.ms.total).toBeGreaterThanOrEqual(record.ms.search);
+    expect(Number.isNaN(Date.parse(record.ts))).toBe(false);
+    expect(record.candidates).toEqual([
+      {
+        url: "https://docs.example.com/r1",
+        searchRank: 1,
+        firstCutScore: 0.2,
+        firstCutRank: 3,
+        keepRank: 3,
+        kept: false,
+        anchored: false,
+        contentChars: 2,
+        finalRank: null,
+      },
+      {
+        url: "https://docs.example.com/r2",
+        searchRank: 2,
+        firstCutScore: 1.5,
+        firstCutRank: 2,
+        keepRank: 1,
+        kept: true,
+        pickProbability: 0.2,
+        anchored: true,
+        contentChars: 2,
+        finalRank: 2,
+      },
+      {
+        url: "https://docs.example.com/r3",
+        searchRank: 3,
+        firstCutScore: 2.5,
+        firstCutRank: 1,
+        keepRank: 2,
+        kept: true,
+        pickProbability: 0.7,
+        anchored: true,
+        contentChars: 2,
+        finalRank: 1,
+      },
+    ]);
+    expect(record).not.toHaveProperty("error");
+  });
+
+  it("appends a record with the error when the ranker fails", async () => {
+    const file = path.join(dir, "trace.jsonl");
+    const stage = stageOf(failingRanker(new DecisionUnavailableError("down")).ranker, {
+      traceFile: file,
+    });
+    const tool = new RankedSearchTool(fakeSearch(3).tool, () => stage);
+
+    await tool.execute({ ...request, limit: 2 });
+
+    const [record] = await records(file);
+    expect(record).toMatchObject({
+      version: null,
+      poolSize: 3,
+      ms: { firstCut: null, pick: null },
+      answerProbability: null,
+      bestProbability: null,
+      verdict: null,
+      mode: "search-order",
+      error: "down",
+    });
+    expect(record.candidates.map((c) => [c.searchRank, c.finalRank])).toEqual([
+      [1, 1],
+      [2, 2],
+      [3, null],
+    ]);
+    expect(record.candidates.map((c) => c.contentChars)).toEqual([2, 2, 2]);
+    expect(record).not.toHaveProperty("settings");
+  });
+
+  it("writes nothing when the setting is empty", async () => {
+    const file = path.join(dir, "trace.jsonl");
+    const stage = stageOf(tracingRanker().ranker, { traceFile: "" });
+    const tool = new RankedSearchTool(fakeSearch(3).tool, () => stage);
+
+    await tool.execute(request);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(fs.readdirSync(dir)).toEqual([]);
+    expect(fs.existsSync(file)).toBe(false);
   });
 });

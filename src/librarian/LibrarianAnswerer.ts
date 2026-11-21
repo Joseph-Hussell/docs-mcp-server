@@ -22,6 +22,7 @@ import {
   stripCitations,
 } from "./answerChecks";
 import { parseAnswer } from "./answerFormat";
+import type { SourceAnchor } from "./config";
 import {
   buildUserMessage,
   capSources,
@@ -75,6 +76,54 @@ export interface AnswererSettings extends SourceLimits {
   systemPrompt?: string;
 }
 
+/** The answerer's settings as written to the librarian trace file. */
+export interface AnswererTraceSettings {
+  sourceChars: number;
+  totalChars: number;
+  supportThreshold: number;
+  sourceAnchor: SourceAnchor;
+}
+
+/** One statement of the prose as put to the statement check. */
+export interface AnswerTraceStatement {
+  /** The statement with its citations. */
+  text: string;
+  /** The source numbers it cites. */
+  cited: number[];
+  /** The decision model's probability of support; absent when the check gave none. */
+  probability?: number;
+  /** Whether it was removed for lack of support. */
+  removed: boolean;
+}
+
+/**
+ * What one {@link LibrarianAnswerer.answer} call did, filled in as it goes, so
+ * a failed call leaves what it got as far as. Diagnostics only: nothing
+ * decides on it, and passing none changes no request.
+ */
+export interface AnswerTrace {
+  /** Wall times (ms); `answerModel` has one entry per answer model call, failed ones included. */
+  ms: { classify?: number; answerModel: number[]; check?: number };
+  /** The kind the decision model chose, and the kind of the parsed answer. */
+  kind: { fromDecision?: string; final?: string };
+  /** The answer model's reply that was parsed: the last one when it was asked twice. */
+  rawAnswer?: string;
+  /** Answer model calls made. */
+  modelCalls: number;
+  /** The prose statements as split for the statement check; absent when it did not run. */
+  statements?: AnswerTraceStatement[];
+  /** Numbers of the sources the statement check read; absent when it did not run. */
+  checkedAgainst?: number[];
+}
+
+/**
+ * An empty {@link AnswerTrace} to pass to {@link LibrarianAnswerer.answer}.
+ * @returns A trace with no times, no kind and no model call.
+ */
+export function newAnswerTrace(): AnswerTrace {
+  return { ms: { answerModel: [] }, kind: {}, modelCalls: 0 };
+}
+
 /** One question and what to answer it from. */
 export interface AnswerInput {
   /** The caller's question. */
@@ -111,10 +160,26 @@ export class LibrarianAnswerer {
   }
 
   /**
+   * The settings the librarian trace file records.
+   * @returns The source limits and the support threshold.
+   */
+  traceSettings(): AnswererTraceSettings {
+    const { sourceChars, totalChars, supportThreshold, sourceAnchor } = this.settings;
+    return {
+      sourceChars,
+      totalChars,
+      supportThreshold,
+      sourceAnchor: sourceAnchor ?? "start",
+    };
+  }
+
+  /**
    * Answers one question from its sources. The answer model is asked once, and
    * once more only when the first reply does not have the required structure.
    * @param input The question, the library and version searched, and the sources.
    * @param signal Aborts every request.
+   * @param trace Filled in with what the call did, as it goes; optional, and
+   *   without it the call is unchanged.
    * @returns The checked answer.
    * @throws {LibrarianUnavailableError} When the answer model cannot be created,
    *   its call fails or is aborted, or the signal is aborted during the statement check.
@@ -122,9 +187,15 @@ export class LibrarianAnswerer {
    * @throws {LibrarianUnsupportedError} When the decision model supports none of
    *   the answer's statements.
    */
-  async answer(input: AnswerInput, signal?: AbortSignal): Promise<LibrarianAnswer> {
+  async answer(
+    input: AnswerInput,
+    signal?: AbortSignal,
+    trace?: AnswerTrace,
+  ): Promise<LibrarianAnswer> {
     const sources = capSources(input.sources, this.settings);
-    const kind = await this.classify(input.question, signal);
+    const classifyStarted = performance.now();
+    const kind = await this.classify(input.question, signal, trace);
+    if (trace) trace.ms.classify = elapsed(classifyStarted);
     const messages = [
       new SystemMessage(this.settings.systemPrompt || DEFAULT_LIBRARIAN_PROMPT),
       new HumanMessage(buildUserMessage({ ...input, kind, sources }, this.settings)),
@@ -132,26 +203,33 @@ export class LibrarianAnswerer {
 
     let parsed: LibrarianAnswer;
     try {
-      parsed = parseAnswer(await this.ask(messages, signal));
+      parsed = parseAnswer(await this.ask(messages, signal, trace));
     } catch (error) {
       if (!(error instanceof LibrarianFormatError)) throw error;
-      parsed = parseAnswer(await this.ask(messages, signal));
+      parsed = parseAnswer(await this.ask(messages, signal, trace));
     }
     if (kind) {
       parsed = { ...parsed, kind };
     }
+    if (trace) trace.kind.final = parsed.kind;
 
-    const checked = rebuildSources(
-      checkCode(checkCitations(parsed, sources), sources),
-      sources,
-    );
-    return this.checkStatements(input.question, checked, sources, signal);
+    const checkStarted = performance.now();
+    try {
+      const checked = rebuildSources(
+        checkCode(checkCitations(parsed, sources), sources),
+        sources,
+      );
+      return await this.checkStatements(input.question, checked, sources, signal, trace);
+    } finally {
+      if (trace) trace.ms.check = elapsed(checkStarted);
+    }
   }
 
   /** The kind from the decision model; `undefined` without one or when it fails. */
   private async classify(
     question: string,
     signal?: AbortSignal,
+    trace?: AnswerTrace,
   ): Promise<QuestionKind | undefined> {
     if (!this.decision) return undefined;
     try {
@@ -162,6 +240,7 @@ export class LibrarianAnswerer {
       );
       const answer = answers.kind;
       if (answer.type !== "choice") return undefined;
+      if (trace) trace.kind.fromDecision = answer.choice;
       return QUESTION_KINDS.find((kind) => kind === answer.choice);
     } catch {
       return undefined;
@@ -173,10 +252,18 @@ export class LibrarianAnswerer {
    * underlying error reaches the message, except a configuration error's own,
    * which names a setting and never a key.
    */
-  private async ask(messages: BaseMessage[], signal?: AbortSignal): Promise<string> {
+  private async ask(
+    messages: BaseMessage[],
+    signal?: AbortSignal,
+    trace?: AnswerTrace,
+  ): Promise<string> {
+    let started: number | undefined;
     try {
       const model = await this.getModel();
+      if (trace) trace.modelCalls += 1;
+      started = performance.now();
       const reply = await model.invoke(messages, { signal });
+      if (trace) trace.rawAnswer = reply.text;
       return reply.text;
     } catch (error) {
       if (error instanceof LibrarianConfigurationError) {
@@ -190,6 +277,8 @@ export class LibrarianAnswerer {
         `the answer model call failed${status === undefined ? "" : ` (HTTP ${status})`}`,
         { cause: error },
       );
+    } finally {
+      if (trace && started !== undefined) trace.ms.answerModel.push(elapsed(started));
     }
   }
 
@@ -202,6 +291,7 @@ export class LibrarianAnswerer {
     answer: LibrarianAnswer,
     sources: LibrarianSource[],
     signal?: AbortSignal,
+    trace?: AnswerTrace,
   ): Promise<LibrarianAnswer> {
     // A not_found answer claims nothing; it only says what the sources cover.
     if (!this.decision || answer.status === "not_found") {
@@ -215,6 +305,19 @@ export class LibrarianAnswerer {
     // Without a citation, every source the model read is what the prose rests on.
     const checkedAgainst =
       cited.length === 0 ? sources : sources.filter((source) => cited.includes(source.n));
+    const traced = trace
+      ? statements.map(
+          (statement): AnswerTraceStatement => ({
+            text: statement.text,
+            cited: citationsIn(statement.text),
+            removed: false,
+          }),
+        )
+      : undefined;
+    if (trace) {
+      trace.statements = traced;
+      trace.checkedAgainst = checkedAgainst.map((source) => source.n);
+    }
     const state = {
       question,
       sources: Object.fromEntries(
@@ -250,6 +353,10 @@ export class LibrarianAnswerer {
     if (probabilities.some(Number.isNaN)) {
       return notChecked;
     }
+    traced?.forEach((statement, index) => {
+      statement.probability = probabilities[index];
+      statement.removed = probabilities[index] < this.settings.supportThreshold;
+    });
 
     const unsupported = statements.filter(
       (_statement, index) => probabilities[index] < this.settings.supportThreshold,
@@ -277,6 +384,11 @@ export class LibrarianAnswerer {
       sources,
     );
   }
+}
+
+/** Milliseconds since `started`, a `performance.now()` value, rounded. */
+function elapsed(started: number): number {
+  return Math.round(performance.now() - started);
 }
 
 /** The HTTP status carried by a failed model call, when it has a numeric one. */

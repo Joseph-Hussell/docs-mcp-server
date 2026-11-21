@@ -2,7 +2,11 @@
  * Tests for the answer-stage wrapper with a fake ranked search and a fake answerer.
  */
 
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FakeChatModel, fakeDecision } from "../../test/librarian-fakes";
 import type { DecisionRanker } from "../decision/DecisionRanker";
 import {
   type DecisionStage,
@@ -12,7 +16,7 @@ import {
 } from "../decision/RankedSearchTool";
 import type { DecisionClient } from "../decision/types";
 import type { SearchTool } from "../tools/SearchTool";
-import type { AnswerInput, LibrarianAnswerer } from "./LibrarianAnswerer";
+import { type AnswerInput, LibrarianAnswerer } from "./LibrarianAnswerer";
 import {
   type AnswerStage,
   type LibrarianSearchOptions,
@@ -21,6 +25,7 @@ import {
   LibrarianSearchTool,
 } from "./LibrarianSearchTool";
 import { ModelGate } from "./ModelGate";
+import type { LibrarianTraceRecord } from "./trace";
 import {
   type LibrarianAnswer,
   LibrarianFormatError,
@@ -63,6 +68,7 @@ function fakeRanked(result: Partial<RankedSearchResult> & { count?: number } = {
     results: result.results ?? results(result.count ?? 10).slice(0, options.limit ?? 5),
     ...(result.report ? { report: result.report } : {}),
     ...(result.retrievalNote ? { retrievalNote: result.retrievalNote } : {}),
+    ...(result.pickProbabilities ? { pickProbabilities: result.pickProbabilities } : {}),
   }));
   return { ranked: { execute } as unknown as RankedSearchTool, execute };
 }
@@ -1034,5 +1040,299 @@ describe("LibrarianSearchTool and every part of the question", () => {
 
     expect(partial).toEqual(await run(0.99));
     expect(partial.answer).toEqual(ANSWER);
+  });
+});
+
+const RANKED_YES = {
+  mode: "ranked" as const,
+  verdict: "yes" as const,
+  answerProbability: 0.9,
+};
+
+describe("LibrarianSearchTool trace file", () => {
+  let dir: string;
+  let file: string;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "librarian-trace-"));
+    file = path.join(dir, "trace.jsonl");
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** The records written to `file`, once it has `count` lines. */
+  async function records(count = 1): Promise<LibrarianTraceRecord[]> {
+    return vi.waitFor(() => {
+      const lines = fs.readFileSync(file, "utf8").trim().split("\n");
+      expect(lines).toHaveLength(count);
+      return lines.map((line) => JSON.parse(line) as LibrarianTraceRecord);
+    });
+  }
+
+  const REPLY = [
+    "STATUS: answered",
+    "KIND: howto",
+    "",
+    "ANSWER:",
+    "Run c1 [1]. Then run c2 [2].",
+    "",
+    "CODE:",
+    "none",
+    "",
+    "CAVEATS:",
+    "none",
+    "",
+    "SOURCES:",
+    "[1] https://docs.example.com/r1",
+    "",
+    "READ_MORE:",
+    "none",
+  ].join("\n");
+
+  /**
+   * One lookup through a real answerer on the fake models, with the trace file
+   * `traceFile` and the ranked search `ranked`.
+   */
+  async function lookup(
+    traceFile: string,
+    replies: Array<string | Error>,
+    ranked: Partial<RankedSearchResult> = {
+      report: RANKED_YES,
+      pickProbabilities: [0.6, 0.1, 0.5],
+    },
+  ) {
+    const model = new FakeChatModel(replies);
+    const decision = fakeDecision({ kind: "howto", support: [0.9, 0.8] });
+    const stage: AnswerStage = {
+      answerer: new LibrarianAnswerer(async () => model, decision.client, {
+        sourceChars: 8000,
+        totalChars: 40_000,
+        supportThreshold: 0.5,
+      }),
+      settings: { ...SETTINGS, traceFile },
+    };
+    const result = await new LibrarianSearchTool(
+      fakeRanked(ranked).ranked,
+      () => stage,
+      undefined,
+      new ModelGate(),
+    ).execute(OPTIONS);
+    return { result, model, decision };
+  }
+
+  it("writes a line with every part for an answered lookup", async () => {
+    await lookup(file, [REPLY]);
+
+    const [record] = await records();
+    expect(record).toMatchObject({
+      query: "create a branch",
+      library: "neon",
+      version: null,
+      outcome: "answered",
+      verdict: "yes",
+      answerProbability: 0.9,
+      kind: { fromDecision: "howto", final: "howto" },
+      sources: [
+        {
+          n: 1,
+          url: "https://docs.example.com/r1",
+          chars: 2,
+          text: "c1",
+          pickProbability: 0.6,
+        },
+        {
+          n: 2,
+          url: "https://docs.example.com/r2",
+          chars: 2,
+          text: "c2",
+          pickProbability: 0.1,
+        },
+        {
+          n: 3,
+          url: "https://docs.example.com/r3",
+          chars: 2,
+          text: "c3",
+          pickProbability: 0.5,
+        },
+      ],
+      rawAnswer: REPLY,
+      modelCalls: 1,
+      statements: [
+        { text: "Run c1 [1].", cited: [1], probability: 0.9, removed: false },
+        { text: "Then run c2 [2].", cited: [2], probability: 0.8, removed: false },
+      ],
+      checkedAgainst: [1, 2],
+      final: {
+        status: "answered",
+        answer: "Run c1 [1]. Then run c2 [2].",
+        caveats: [],
+        sources: [1, 2],
+      },
+      settings: {
+        sourceLimit: 3,
+        sourceChars: 8000,
+        totalChars: 40_000,
+        supportThreshold: 0.5,
+      },
+    });
+    expect(record.ms.answerModel).toHaveLength(1);
+    expect(record.ms.waiting).toBeGreaterThanOrEqual(0);
+    expect(record.ms.classify).toBeGreaterThanOrEqual(0);
+    expect(record.ms.check).toBeGreaterThanOrEqual(0);
+    expect(record.ms.total).toBeGreaterThanOrEqual(record.ms.search);
+    expect(Number.isNaN(Date.parse(record.ts))).toBe(false);
+    expect(record).not.toHaveProperty("error");
+  });
+
+  it("writes a line with the failure reason for a failed lookup", async () => {
+    await lookup(file, [new Error("connect ECONNREFUSED 10.0.0.5")]);
+
+    const [record] = await records();
+    expect(record).toMatchObject({
+      outcome: "failed",
+      error: "the answer model call failed",
+      modelCalls: 1,
+      kind: { fromDecision: "howto" },
+    });
+    expect(record.ms.answerModel).toHaveLength(1);
+    expect(record).not.toHaveProperty("final");
+    expect(record).not.toHaveProperty("rawAnswer");
+  });
+
+  it("writes a line without a model call for a no verdict", async () => {
+    const { model } = await lookup(file, [REPLY], {
+      report: { mode: "ranked", verdict: "no", answerProbability: 0.1 },
+      pickProbabilities: [0.6, 0.1, 0.5],
+    });
+
+    const [record] = await records();
+    expect(record).toMatchObject({
+      outcome: "skipped-verdict-no",
+      verdict: "no",
+      answerProbability: 0.1,
+      modelCalls: 0,
+      ms: { waiting: null, classify: null, answerModel: [], check: null },
+      kind: {},
+    });
+    expect(record.sources.map((source) => source.n)).toEqual([1, 2, 3]);
+    expect(record).not.toHaveProperty("final");
+    expect(model.requests).toEqual([]);
+  });
+
+  it("writes nothing when the setting is empty", async () => {
+    await lookup("", [REPLY]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it("makes the same requests and returns the same response with the setting on and off", async () => {
+    const strip = (run: Awaited<ReturnType<typeof lookup>>) => ({
+      result: run.result,
+      requests: run.model.requests,
+      calls: run.decision.calls,
+    });
+
+    const on = strip(await lookup(file, [REPLY]));
+    const off = strip(await lookup("", [REPLY]));
+
+    expect(on).toEqual(off);
+  });
+
+  it("records the window at the matched text and the anchor setting", async () => {
+    const long = `${"x".repeat(300)}c1 match${"y".repeat(300)}`;
+    const ranked = {
+      report: RANKED_YES,
+      results: [
+        {
+          url: "https://docs.example.com/r1",
+          content: long,
+          score: 1,
+          matchedText: "c1 match",
+        },
+        { url: "https://docs.example.com/r2", content: "c2", score: 0.9 },
+      ],
+    };
+    const run = async (sourceAnchor: "start" | "match") => {
+      fs.rmSync(file, { force: true });
+      const model = new FakeChatModel([REPLY]);
+      const decision = fakeDecision({ kind: "howto", support: [0.9, 0.8] });
+      const stage: AnswerStage = {
+        answerer: new LibrarianAnswerer(async () => model, decision.client, {
+          sourceChars: 200,
+          totalChars: 40_000,
+          supportThreshold: 0.5,
+          sourceAnchor,
+        }),
+        settings: { ...SETTINGS, traceFile: file },
+      };
+      await new LibrarianSearchTool(
+        fakeRanked(ranked).ranked,
+        () => stage,
+        undefined,
+        new ModelGate(),
+      ).execute(OPTIONS);
+      const [record] = await records();
+      return record;
+    };
+
+    const anchored = await run("match");
+    const start = await run("start");
+
+    expect(anchored.settings.sourceAnchor).toBe("match");
+    expect(anchored.sources.map((s) => [s.anchored, s.text])).toEqual([
+      [true, long.slice(300, 500)],
+      [false, "c2"],
+    ]);
+    expect(start.settings.sourceAnchor).toBe("start");
+    expect(start.sources.map((s) => [s.anchored, s.text])).toEqual([
+      [false, long.slice(0, 200)],
+      [false, "c2"],
+    ]);
+  });
+
+  it("passes the matched text of each result on with its source", async () => {
+    const { stage, answer } = fakeStage(async () => ANSWER);
+    const ranked = {
+      results: [
+        {
+          url: "https://docs.example.com/r1",
+          content: "c1",
+          score: 1,
+          matchedText: "c1",
+        },
+        { url: "https://docs.example.com/r2", content: "c2", score: 0.9 },
+      ],
+    };
+
+    await new LibrarianSearchTool(
+      fakeRanked(ranked).ranked,
+      () => stage,
+      undefined,
+      new ModelGate(),
+    ).execute(OPTIONS);
+
+    expect(answer.mock.calls[0][0].sources).toEqual([
+      { n: 1, url: "https://docs.example.com/r1", text: "c1", matchedText: "c1" },
+      { n: 2, url: "https://docs.example.com/r2", text: "c2" },
+    ]);
+  });
+
+  it("calls the answerer without a trace when the setting is empty", async () => {
+    const { stage, answer } = fakeStage(async () => ANSWER, {
+      ...SETTINGS,
+      traceFile: "",
+    });
+
+    await new LibrarianSearchTool(
+      fakeRanked().ranked,
+      () => stage,
+      undefined,
+      new ModelGate(),
+    ).execute(OPTIONS);
+
+    expect(answer.mock.calls[0]).toHaveLength(2);
   });
 });

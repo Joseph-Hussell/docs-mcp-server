@@ -2,16 +2,14 @@
  * Tests for the answerer with a fake chat model and a fake decision client.
  */
 
-import { BaseChatModel } from "@langchain/core/language_models/chat_models";
-import { AIMessage, type BaseMessage } from "@langchain/core/messages";
-import type { ChatResult } from "@langchain/core/outputs";
+import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { describe, expect, it } from "vitest";
-import type { DecisionAnswer, DecisionClient, DecisionQuestion } from "../decision/types";
-import { DecisionUnavailableError } from "../decision/types";
+import { FakeChatModel, fakeDecision } from "../../test/librarian-fakes";
 import {
   type AnswererSettings,
   LibrarianAnswerer,
   NOT_CHECKED_CAVEAT,
+  newAnswerTrace,
 } from "./LibrarianAnswerer";
 import {
   LibrarianConfigurationError,
@@ -20,67 +18,6 @@ import {
   LibrarianUnavailableError,
   LibrarianUnsupportedError,
 } from "./types";
-
-/** A chat model that replies from a list and records the text of every request. */
-class FakeChatModel extends BaseChatModel {
-  readonly requests: string[][] = [];
-  private readonly replies: Array<string | Error>;
-
-  constructor(replies: Array<string | Error>) {
-    super({});
-    this.replies = replies;
-  }
-
-  _llmType(): string {
-    return "fake";
-  }
-
-  async _generate(messages: BaseMessage[]): Promise<ChatResult> {
-    this.requests.push(messages.map((message) => message.text));
-    const reply = this.replies.shift() ?? new Error("no reply left");
-    if (reply instanceof Error) throw reply;
-    return { generations: [{ text: reply, message: new AIMessage(reply) }] };
-  }
-}
-
-/** One request the fake decision client received. */
-interface DecisionCall {
-  state: unknown;
-  questions: Record<string, DecisionQuestion>;
-}
-
-interface FakeDecisionOptions {
-  /** The kind chosen; the kind request fails when absent. */
-  kind?: string;
-  /** Support probability per statement, in order; the statement request fails when absent. */
-  support?: number[];
-}
-
-/** A decision client answering the kind and statement questions from options. */
-function fakeDecision(options: FakeDecisionOptions) {
-  const calls: DecisionCall[] = [];
-  const client: DecisionClient = {
-    async decide<K extends string>(
-      state: unknown,
-      questions: Record<K, DecisionQuestion>,
-    ): Promise<Record<K, DecisionAnswer>> {
-      calls.push({ state, questions });
-      const answers: Record<string, DecisionAnswer> = {};
-      if ("kind" in questions) {
-        if (options.kind === undefined) throw new DecisionUnavailableError("down");
-        answers.kind = { type: "choice", choice: options.kind, probabilities: {} };
-      } else {
-        const support = options.support;
-        if (support === undefined) throw new DecisionUnavailableError("down");
-        Object.keys(questions).forEach((name, index) => {
-          answers[name] = { type: "yesno", probability: support[index] ?? 1 };
-        });
-      }
-      return answers as Record<K, DecisionAnswer>;
-    },
-  };
-  return { client, calls };
-}
 
 const SETTINGS: AnswererSettings = {
   sourceChars: 8000,
@@ -341,6 +278,147 @@ describe("LibrarianAnswerer", () => {
     expect(calls[1].state).toEqual({
       question: INPUT.question,
       sources: { s1: SOURCES[0].text, s2: SOURCES[1].text },
+    });
+  });
+});
+
+describe("LibrarianAnswerer trace", () => {
+  it("records the kind, times, reply, statements and what the check read", async () => {
+    const model = new FakeChatModel([GOOD_REPLY]);
+    const { client } = fakeDecision({ kind: "reference", support: [0.9, 0.8, 0.06] });
+    const trace = newAnswerTrace();
+
+    await new LibrarianAnswerer(async () => model, client, SETTINGS).answer(
+      INPUT,
+      undefined,
+      trace,
+    );
+
+    expect(trace).toMatchObject({
+      kind: { fromDecision: "reference", final: "reference" },
+      rawAnswer: GOOD_REPLY,
+      modelCalls: 1,
+      checkedAgainst: [1, 2],
+      statements: [
+        {
+          text: "Create a channel with `supabase.channel()` [1].",
+          cited: [1],
+          probability: 0.9,
+          removed: false,
+        },
+        {
+          text: "Subscribe to inserts [1].",
+          cited: [1],
+          probability: 0.8,
+          removed: false,
+        },
+        {
+          text: "Remove it with `removeChannel` [2].",
+          cited: [2],
+          probability: 0.06,
+          removed: true,
+        },
+      ],
+    });
+    expect(trace.ms.answerModel).toHaveLength(1);
+    expect(trace.ms.classify).toBeGreaterThanOrEqual(0);
+    expect(trace.ms.check).toBeGreaterThanOrEqual(0);
+  });
+
+  it("records both calls and the last reply when the model is asked twice", async () => {
+    const model = new FakeChatModel([MALFORMED_REPLY, GOOD_REPLY]);
+    const trace = newAnswerTrace();
+
+    await new LibrarianAnswerer(async () => model, null, SETTINGS).answer(
+      INPUT,
+      undefined,
+      trace,
+    );
+
+    expect(trace.modelCalls).toBe(2);
+    expect(trace.ms.answerModel).toHaveLength(2);
+    expect(trace.rawAnswer).toBe(GOOD_REPLY);
+    expect(trace).not.toHaveProperty("statements");
+  });
+
+  it("keeps what it recorded when every statement is removed", async () => {
+    const model = new FakeChatModel([GOOD_REPLY]);
+    const { client } = fakeDecision({ kind: "howto", support: [0.1, 0.2, 0.3] });
+    const trace = newAnswerTrace();
+
+    await expect(
+      new LibrarianAnswerer(async () => model, client, SETTINGS).answer(
+        INPUT,
+        undefined,
+        trace,
+      ),
+    ).rejects.toThrow(LibrarianUnsupportedError);
+    expect(trace.statements?.map((statement) => statement.removed)).toEqual([
+      true,
+      true,
+      true,
+    ]);
+  });
+
+  it("makes the same requests and returns the same answer with and without a trace", async () => {
+    const run = async (withTrace: boolean) => {
+      const model = new FakeChatModel([GOOD_REPLY]);
+      const { client, calls } = fakeDecision({
+        kind: "howto",
+        support: [0.9, 0.8, 0.06],
+      });
+      const answerer = new LibrarianAnswerer(async () => model, client, SETTINGS);
+      const answer = withTrace
+        ? await answerer.answer(INPUT, undefined, newAnswerTrace())
+        : await answerer.answer(INPUT);
+      return { answer, requests: model.requests, calls };
+    };
+
+    expect(await run(true)).toEqual(await run(false));
+  });
+});
+
+describe("LibrarianAnswerer source anchor", () => {
+  /** A long first source whose matched text is past the first `sourceChars`. */
+  const LONG_SOURCES: LibrarianSource[] = [
+    {
+      n: 1,
+      url: "https://docs.example.com/realtime",
+      text: `${"x".repeat(300)}Subscribe to inserts with supabase.channel().${"y".repeat(300)}`,
+      matchedText: "Subscribe to inserts",
+    },
+    SOURCES[1],
+  ];
+  const LONG_INPUT = { ...INPUT, sources: LONG_SOURCES };
+  const WINDOW = LONG_SOURCES[0].text.slice(300, 500);
+
+  /** The model and decision requests of one answer with `settings`. */
+  async function requests(settings: AnswererSettings) {
+    const model = new FakeChatModel([GOOD_REPLY]);
+    const { client, calls } = fakeDecision({ kind: "howto", support: [1, 1, 1] });
+    await new LibrarianAnswerer(async () => model, client, settings).answer(LONG_INPUT);
+    return { model: model.requests, decision: calls };
+  }
+
+  it("makes the same requests without the setting as with start", async () => {
+    const limits = { ...SETTINGS, sourceChars: 200 };
+
+    expect(await requests(limits)).toEqual(
+      await requests({ ...limits, sourceAnchor: "start" }),
+    );
+  });
+
+  it("gives the model and the statement check the window at the matched text", async () => {
+    const { model, decision } = await requests({
+      ...SETTINGS,
+      sourceChars: 200,
+      sourceAnchor: "match",
+    });
+
+    expect(model[0][1]).toContain(`[1] https://docs.example.com/realtime\n${WINDOW}`);
+    expect(decision[1].state).toEqual({
+      question: INPUT.question,
+      sources: { s1: WINDOW, s2: SOURCES[1].text },
     });
   });
 });

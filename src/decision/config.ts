@@ -6,6 +6,20 @@
  */
 import { z } from "zod";
 
+/** Where the first-cut and pick excerpts are cut from; see {@link DECISION_DEFAULT_CONFIG}. */
+export const EXCERPT_ANCHORS = ["start", "match"] as const;
+/** Where an excerpt is cut from: the start of the result or the matched chunk. */
+export type ExcerptAnchor = (typeof EXCERPT_ANCHORS)[number];
+/** Which candidates the pick reads and how the rest are ordered. */
+export const KEEP_RULES = ["first-cut", "fused", "search"] as const;
+/** Which candidates the pick reads and how the rest are ordered. */
+export type KeepRule = (typeof KEEP_RULES)[number];
+
+/** Reading mode asked for in a step's requests; `""` asks for none. */
+export const ATTENTION_SETTINGS = ["", "causal", "bidirectional"] as const;
+/** Reading mode asked for in a step's requests; `""` asks for none. */
+export type AttentionSetting = (typeof ATTENTION_SETTINGS)[number];
+
 /** Default settings of the decision stage. An empty `baseUrl` turns it off. */
 export const DECISION_DEFAULT_CONFIG = {
   /** Decision model server; empty disables the stage. */
@@ -28,7 +42,37 @@ export const DECISION_DEFAULT_CONFIG = {
   timeoutMs: 20_000,
   /** Pause after a failure (ms). */
   retryAfterMs: 30_000,
+  /** File the stage appends one JSON line per ranked lookup to; empty writes none. */
+  traceFile: "",
+  /** Where excerpts are cut from; `start` reads from the start. */
+  excerptAnchor: "start" as ExcerptAnchor,
+  /** Put the page title and heading path in front of each excerpt. */
+  includeHeadings: false,
+  /** Which candidates the pick reads; `first-cut` keeps the best graded. */
+  keepRule: "first-cut" as KeepRule,
+  /** Reading mode asked for in first-cut requests; empty asks for none. */
+  firstCutAttention: "" as AttentionSetting,
+  /** Reading mode asked for in pick requests; empty asks for none. */
+  pickAttention: "" as AttentionSetting,
+  /**
+   * Reading mode of the pick's yes/no questions, asked in their own request;
+   * empty asks them with the choice in one request.
+   */
+  verdictAttention: "" as AttentionSetting,
 };
+
+/**
+ * A boolean that reads "false", "0", "no", "off" and blank strings as false,
+ * like the booleans of `src/utils/config.ts`, which this file must not import.
+ */
+const flag = z
+  .union([z.boolean(), z.string()])
+  .transform((value) => {
+    if (typeof value === "boolean") return value;
+    const lower = value.toLowerCase().trim();
+    return !["false", "0", "no", "off", ""].includes(lower);
+  })
+  .pipe(z.boolean());
 
 /**
  * Schema of the `decision` section. `keep` stays below 16 so the pick's choice
@@ -75,6 +119,19 @@ export const decisionConfigSchema = z
       .int()
       .min(0)
       .default(DECISION_DEFAULT_CONFIG.retryAfterMs),
+    traceFile: z.string().trim().default(DECISION_DEFAULT_CONFIG.traceFile),
+    excerptAnchor: z.enum(EXCERPT_ANCHORS).default(DECISION_DEFAULT_CONFIG.excerptAnchor),
+    includeHeadings: flag.default(DECISION_DEFAULT_CONFIG.includeHeadings),
+    keepRule: z.enum(KEEP_RULES).default(DECISION_DEFAULT_CONFIG.keepRule),
+    firstCutAttention: z
+      .enum(ATTENTION_SETTINGS)
+      .default(DECISION_DEFAULT_CONFIG.firstCutAttention),
+    pickAttention: z
+      .enum(ATTENTION_SETTINGS)
+      .default(DECISION_DEFAULT_CONFIG.pickAttention),
+    verdictAttention: z
+      .enum(ATTENTION_SETTINGS)
+      .default(DECISION_DEFAULT_CONFIG.verdictAttention),
   })
   .default(DECISION_DEFAULT_CONFIG);
 

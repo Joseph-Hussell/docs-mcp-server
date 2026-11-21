@@ -295,5 +295,52 @@ describe("DocumentRetrieverService", () => {
         "Section 0",
       ]);
     });
+
+    it("carries the best hit's text and heading path and the page title", async () => {
+      vi.spyOn(store, "findByContent").mockResolvedValue(
+        await hits({ "Section 0": 0.8, "Section 2": 0.9 }),
+      );
+
+      const [result] = await service.search(LIBRARY, VERSION, "section");
+
+      expect(result).toMatchObject({
+        content: "Section 0\n\nSection 2",
+        matchedText: "Section 2",
+        title: "Page",
+        headingPath: ["S2"],
+      });
+    });
+
+    it("takes the earliest hit in page order when hits score equally", async () => {
+      vi.spyOn(store, "findByContent").mockResolvedValue(
+        await hits({ "Section 2": 0.9, "Section 1": 0.9 }),
+      );
+
+      const [result] = await service.search(LIBRARY, VERSION, "section");
+
+      expect(result.matchedText).toBe("Section 1");
+      expect(result.headingPath).toEqual(["S1"]);
+    });
+  });
+
+  it("leaves out the title and heading path when the page has none", async () => {
+    await store.addDocuments(LIBRARY, VERSION, 1, {
+      url: "https://example.com/bare",
+      title: "",
+      sourceContentType: "text/markdown",
+      contentType: "text/markdown",
+      textContent: "",
+      links: [],
+      errors: [],
+      chunks: [
+        { types: ["text"], content: "Zebra facts", section: { level: 0, path: [] } },
+      ],
+    });
+
+    const [result] = await service.search(LIBRARY, VERSION, "zebra");
+
+    expect(result.matchedText).toBe("Zebra facts");
+    expect(result).not.toHaveProperty("title");
+    expect(result).not.toHaveProperty("headingPath");
   });
 });

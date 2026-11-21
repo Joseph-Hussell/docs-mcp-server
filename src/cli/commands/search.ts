@@ -107,7 +107,13 @@ export function createSearchCommand(cli: Argv) {
           exactMatch: argv.exactMatch as boolean,
         });
 
-        renderStructuredOutput(result.results, argv);
+        // Fork: what matched is for the decision ranker, not for output.
+        renderStructuredOutput(
+          result.results.map(
+            ({ matchedText: _m, title: _t, headingPath: _h, ...shown }) => shown,
+          ),
+          argv,
+        );
       } finally {
         await backend.close();
       }

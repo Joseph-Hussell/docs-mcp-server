@@ -42,6 +42,11 @@ export interface LibrarianSource {
   url: string;
   /** The text the model reads. */
   text: string;
+  /**
+   * The search's best-matching chunk of `text`, when the search reported one.
+   * With the `match` source anchor, a long text is cut starting at it.
+   */
+  matchedText?: string;
 }
 
 /** A written answer, section by section. */

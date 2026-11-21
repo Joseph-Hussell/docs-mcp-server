@@ -2,10 +2,13 @@
  * A {@link DecisionClient} over `POST {baseUrl}/v1/systemone`, the route served by
  * H2O-Lightning's shim in front of vLLM and by llama.cpp from build 11773.
  */
+import { logger } from "../utils/logger";
 import {
   type DecisionAnswer,
   type DecisionClient,
   type DecisionQuestion,
+  type DecisionReadMeta,
+  type DecisionRequestOptions,
   DecisionResponseError,
   DecisionUnavailableError,
 } from "./types";
@@ -52,6 +55,8 @@ export class SystemOneClient implements DecisionClient {
    * @param state The record the questions are about.
    * @param questions The questions, by name.
    * @param signal Aborts the request.
+   * @param options `attention_mode` to send, sent only when given, and a listener
+   *   told after a successful request what the server reported about it.
    * @returns An answer for every question, by name.
    * @throws {DecisionUnavailableError} On a connection failure, an abort or a non-2xx status.
    * @throws {DecisionResponseError} When the response is not JSON or an answer is
@@ -61,6 +66,7 @@ export class SystemOneClient implements DecisionClient {
     state: unknown,
     questions: Record<K, DecisionQuestion>,
     signal?: AbortSignal,
+    options?: DecisionRequestOptions,
   ): Promise<Record<K, DecisionAnswer>> {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -69,8 +75,15 @@ export class SystemOneClient implements DecisionClient {
     if (this.apiKey !== "") {
       headers.Authorization = `Bearer ${this.apiKey}`;
     }
-    const body = JSON.stringify({ state, questions: toSystemOneQuestions(questions) });
+    const body = JSON.stringify({
+      state,
+      questions: toSystemOneQuestions(questions),
+      ...(options?.attentionMode === undefined
+        ? {}
+        : { attention_mode: options.attentionMode }),
+    });
 
+    const started = performance.now();
     let response: Response;
     try {
       response = await this.fetch(this.endpoint, {
@@ -101,8 +114,56 @@ export class SystemOneClient implements DecisionClient {
       }
       throw unavailable(error, signal);
     }
-    return parseAnswers(questions, payload);
+    const latencyMs = Math.round(performance.now() - started);
+    const answers = parseAnswers(questions, payload);
+    const onMeta = options?.onMeta;
+    if (onMeta !== undefined) {
+      try {
+        onMeta(parseMeta(payload, latencyMs));
+      } catch (error) {
+        logger.debug(`Decision request listener failed: ${String(error)}`);
+      }
+    }
+    return answers;
   }
+}
+
+/**
+ * Reads what the server reported about the request beside the answers. A
+ * missing or wrongly typed field stays undefined; nothing here throws.
+ */
+function parseMeta(payload: unknown, latencyMs: number): DecisionReadMeta {
+  const root = isObject(payload) ? payload : {};
+  const usage = isObject(root.usage) ? root.usage : {};
+  const effort = isObject(root.effort_used) ? root.effort_used : {};
+  const inputTokens = tokenCount(usage.input_tokens);
+  const processedTokens = tokenCount(usage.processed_input_tokens);
+  const attentionMode =
+    typeof root.attention_mode === "string"
+      ? root.attention_mode
+      : typeof effort.attention_mode === "string"
+        ? effort.attention_mode
+        : undefined;
+  const selected =
+    effort.state_selection !== undefined && effort.state_selection !== null;
+  const truncated =
+    inputTokens !== undefined &&
+    processedTokens !== undefined &&
+    processedTokens < inputTokens;
+  return {
+    ...(inputTokens === undefined ? {} : { inputTokens }),
+    ...(processedTokens === undefined ? {} : { processedTokens }),
+    shortened: selected || truncated,
+    ...(attentionMode === undefined ? {} : { attentionMode }),
+    latencyMs,
+  };
+}
+
+/** A token count from the response, or undefined when it is not a count. */
+function tokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
 }
 
 /** Maps the typed questions onto the route's question format. */

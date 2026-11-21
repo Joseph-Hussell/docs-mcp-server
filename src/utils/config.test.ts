@@ -750,6 +750,13 @@ describe("decision settings", () => {
       maxConcurrency: 16,
       timeoutMs: 20000,
       retryAfterMs: 30000,
+      traceFile: "",
+      excerptAnchor: "start",
+      includeHeadings: false,
+      keepRule: "first-cut",
+      firstCutAttention: "",
+      pickAttention: "",
+      verdictAttention: "",
     });
   });
 
@@ -773,6 +780,34 @@ describe("decision settings", () => {
       ["DOCS_MCP_DECISION_MAX_CONCURRENCY", "1", "decision.maxConcurrency", 1],
       ["DOCS_MCP_DECISION_TIMEOUT_MS", "60000", "decision.timeoutMs", 60000],
       ["DOCS_MCP_DECISION_RETRY_AFTER_MS", "5000", "decision.retryAfterMs", 5000],
+      [
+        "DOCS_MCP_DECISION_TRACE_FILE",
+        "/tmp/decision-trace.jsonl",
+        "decision.traceFile",
+        "/tmp/decision-trace.jsonl",
+      ],
+      ["DOCS_MCP_DECISION_EXCERPT_ANCHOR", "match", "decision.excerptAnchor", "match"],
+      ["DOCS_MCP_DECISION_INCLUDE_HEADINGS", "true", "decision.includeHeadings", true],
+      ["DOCS_MCP_DECISION_INCLUDE_HEADINGS", "false", "decision.includeHeadings", false],
+      ["DOCS_MCP_DECISION_KEEP_RULE", "fused", "decision.keepRule", "fused"],
+      [
+        "DOCS_MCP_DECISION_FIRST_CUT_ATTENTION",
+        "causal",
+        "decision.firstCutAttention",
+        "causal",
+      ],
+      [
+        "DOCS_MCP_DECISION_PICK_ATTENTION",
+        "bidirectional",
+        "decision.pickAttention",
+        "bidirectional",
+      ],
+      [
+        "DOCS_MCP_DECISION_VERDICT_ATTENTION",
+        "causal",
+        "decision.verdictAttention",
+        "causal",
+      ],
     ];
 
     for (const [name, value, setting, expected] of cases) {
@@ -793,6 +828,10 @@ describe("decision settings", () => {
       // keep plus the "none" option must fit in 16 choice options.
       ["DOCS_MCP_DECISION_KEEP", "16"],
       ["DOCS_MCP_DECISION_TIMEOUT_MS", "0"],
+      ["DOCS_MCP_DECISION_EXCERPT_ANCHOR", "middle"],
+      ["DOCS_MCP_DECISION_KEEP_RULE", "random"],
+      ["DOCS_MCP_DECISION_VERDICT_ATTENTION", "both"],
+      ["DOCS_MCP_DECISION_PICK_ATTENTION", "sideways"],
     ];
 
     for (const [name, value] of cases) {
@@ -1233,6 +1272,8 @@ describe("librarian settings", () => {
       retryAfterMs: 30000,
       maxConcurrency: 2,
       maxWaitMs: 30000,
+      traceFile: "",
+      sourceAnchor: "start",
     });
   });
 
@@ -1280,6 +1321,13 @@ describe("librarian settings", () => {
       ["DOCS_MCP_LIBRARIAN_RETRY_AFTER_MS", "0", "librarian.retryAfterMs", 0],
       ["DOCS_MCP_LIBRARIAN_MAX_CONCURRENCY", "1", "librarian.maxConcurrency", 1],
       ["DOCS_MCP_LIBRARIAN_MAX_WAIT_MS", "0", "librarian.maxWaitMs", 0],
+      [
+        "DOCS_MCP_LIBRARIAN_TRACE_FILE",
+        " /tmp/librarian-trace.jsonl ",
+        "librarian.traceFile",
+        "/tmp/librarian-trace.jsonl",
+      ],
+      ["DOCS_MCP_LIBRARIAN_SOURCE_ANCHOR", "match", "librarian.sourceAnchor", "match"],
     ];
 
     for (const [name, value, setting, expected] of cases) {
@@ -1306,6 +1354,7 @@ describe("librarian settings", () => {
       ["DOCS_MCP_LIBRARIAN_MAX_CONCURRENCY", "65"],
       ["DOCS_MCP_LIBRARIAN_MAX_WAIT_MS", "-1"],
       ["DOCS_MCP_LIBRARIAN_MAX_WAIT_MS", "600001"],
+      ["DOCS_MCP_LIBRARIAN_SOURCE_ANCHOR", "middle"],
     ];
 
     for (const [name, value] of cases) {

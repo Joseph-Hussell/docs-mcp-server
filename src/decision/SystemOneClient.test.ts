@@ -4,10 +4,11 @@
 
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { SystemOneClient } from "./SystemOneClient";
 import {
   type DecisionQuestion,
+  type DecisionReadMeta,
   DecisionResponseError,
   DecisionUnavailableError,
 } from "./types";
@@ -250,5 +251,128 @@ describe("SystemOneClient", () => {
         .soft(client().decide({}, questions), label)
         .rejects.toThrow(DecisionResponseError);
     }
+  });
+
+  describe("request metadata", () => {
+    /** Answers with `extra` beside the good answers and returns the reported meta. */
+    async function metaFor(extra: Record<string, unknown>): Promise<DecisionReadMeta[]> {
+      responder = json(200, { ...goodAnswers, ...extra });
+      const reported: DecisionReadMeta[] = [];
+      await client().decide({}, questions, undefined, {
+        onMeta: (meta) => reported.push(meta),
+      });
+      return reported;
+    }
+
+    it("sends attention_mode only when it is asked for", async () => {
+      responder = json(200, goodAnswers);
+
+      await client().decide({}, questions, undefined, { attentionMode: "causal" });
+      await client().decide({}, questions);
+      await client().decide({}, questions, undefined, { onMeta: () => undefined });
+
+      expect((received[0].body as Record<string, unknown>).attention_mode).toBe("causal");
+      expect(received[1].body).not.toHaveProperty("attention_mode");
+      expect(received[2].body).not.toHaveProperty("attention_mode");
+    });
+
+    it("reports the token counts, the reading mode and the latency once", async () => {
+      const reported = await metaFor({
+        usage: { input_tokens: 812, processed_input_tokens: 812 },
+        effort_used: { attention_mode: "bidirectional" },
+      });
+
+      expect(reported).toHaveLength(1);
+      expect(reported[0]).toMatchObject({
+        inputTokens: 812,
+        processedTokens: 812,
+        shortened: false,
+        attentionMode: "bidirectional",
+      });
+      expect(reported[0].latencyMs).toBeGreaterThanOrEqual(0);
+    });
+
+    it("prefers a top-level attention_mode over the one in effort_used", async () => {
+      const reported = await metaFor({
+        attention_mode: "causal",
+        effort_used: { attention_mode: "bidirectional" },
+      });
+
+      expect(reported[0].attentionMode).toBe("causal");
+    });
+
+    it("reports a shortened input from state_selection or fewer processed tokens", async () => {
+      const cases: Array<
+        [label: string, extra: Record<string, unknown>, shortened: boolean]
+      > = [
+        [
+          "state_selection",
+          {
+            usage: { input_tokens: 900, processed_input_tokens: 900 },
+            effort_used: { state_selection: { kept: 3 } },
+          },
+          true,
+        ],
+        [
+          "fewer processed",
+          { usage: { input_tokens: 900, processed_input_tokens: 400 } },
+          true,
+        ],
+        ["neither", { usage: { input_tokens: 900, processed_input_tokens: 900 } }, false],
+      ];
+
+      for (const [label, extra, shortened] of cases) {
+        const reported = await metaFor(extra);
+        expect.soft(reported[0]?.shortened, label).toBe(shortened);
+      }
+    });
+
+    it("ignores missing or malformed extras without failing the request", async () => {
+      const cases: Array<[label: string, extra: Record<string, unknown>]> = [
+        ["none", {}],
+        ["usage not an object", { usage: "lots", effort_used: 3 }],
+        [
+          "fields of the wrong type",
+          {
+            usage: { input_tokens: "812", processed_input_tokens: -1 },
+            effort_used: { attention_mode: 7, state_selection: null },
+            attention_mode: ["causal"],
+          },
+        ],
+      ];
+
+      for (const [label, extra] of cases) {
+        const reported = await metaFor(extra);
+        expect.soft(reported, label).toHaveLength(1);
+        expect
+          .soft(reported[0], label)
+          .toEqual({ shortened: false, latencyMs: reported[0]?.latencyMs });
+      }
+    });
+
+    it("does not report a failed request", async () => {
+      responder = json(200, {
+        usage: { input_tokens: 10 },
+        answers: { ...goodAnswers.answers, enough: undefined },
+      });
+      const onMeta = vi.fn();
+
+      await expect(client().decide({}, questions, undefined, { onMeta })).rejects.toThrow(
+        DecisionResponseError,
+      );
+      expect(onMeta).not.toHaveBeenCalled();
+    });
+
+    it("returns the answers when the listener throws", async () => {
+      responder = json(200, goodAnswers);
+
+      const answers = await client().decide({}, questions, undefined, {
+        onMeta: () => {
+          throw new Error("listener broke");
+        },
+      });
+
+      expect(answers.enough).toEqual({ type: "yesno", probability: 0.93 });
+    });
   });
 });

@@ -6,6 +6,11 @@
  */
 import { z } from "zod";
 
+/** Where a long source is cut for the answer model; see {@link LIBRARIAN_DEFAULT_CONFIG}. */
+export const SOURCE_ANCHORS = ["start", "match"] as const;
+/** Where a long source is cut: from its start or at its matched text. */
+export type SourceAnchor = (typeof SOURCE_ANCHORS)[number];
+
 /** Default settings of the answer stage. An empty `model` turns it off. */
 export const LIBRARIAN_DEFAULT_CONFIG = {
   /** `provider:model`; empty disables the stage. */
@@ -38,6 +43,13 @@ export const LIBRARIAN_DEFAULT_CONFIG = {
   maxConcurrency: 2,
   /** Longest wait in line before a lookup returns its results with a busy note (ms). */
   maxWaitMs: 30_000,
+  /** File to append one trace line to per answer-stage lookup; empty writes none. */
+  traceFile: "",
+  /**
+   * Where a result longer than `sourceChars` is cut: from its `start`, or
+   * starting at its `match`ed text, moved back near the end so it stays full.
+   */
+  sourceAnchor: "start" as SourceAnchor,
 };
 
 /**
@@ -112,6 +124,8 @@ export const librarianConfigSchema = z
       .min(0)
       .max(600_000)
       .default(LIBRARIAN_DEFAULT_CONFIG.maxWaitMs),
+    traceFile: z.string().trim().default(LIBRARIAN_DEFAULT_CONFIG.traceFile),
+    sourceAnchor: z.enum(SOURCE_ANCHORS).default(LIBRARIAN_DEFAULT_CONFIG.sourceAnchor),
   })
   .default(LIBRARIAN_DEFAULT_CONFIG);
 

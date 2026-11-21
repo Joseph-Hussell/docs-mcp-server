@@ -22,8 +22,18 @@ export type {
   LibrarianModelSettings,
 } from "./createLibrarianModel";
 export { createLibrarianModel } from "./createLibrarianModel";
-export type { AnswererSettings, AnswerInput } from "./LibrarianAnswerer";
-export { LibrarianAnswerer, NOT_CHECKED_CAVEAT } from "./LibrarianAnswerer";
+export type {
+  AnswererSettings,
+  AnswererTraceSettings,
+  AnswerInput,
+  AnswerTrace,
+  AnswerTraceStatement,
+} from "./LibrarianAnswerer";
+export {
+  LibrarianAnswerer,
+  NOT_CHECKED_CAVEAT,
+  newAnswerTrace,
+} from "./LibrarianAnswerer";
 export type {
   AnswerStage,
   LibrarianSearchOptions,
@@ -34,6 +44,11 @@ export { LibrarianSearchTool } from "./LibrarianSearchTool";
 export type { GateAcquireOptions, GatePriority, GateTicket } from "./ModelGate";
 export { answerModelGate, GateBusyError, ModelGate } from "./ModelGate";
 export { DEFAULT_LIBRARIAN_PROMPT } from "./prompt";
+export type {
+  LibrarianTraceOutcome,
+  LibrarianTraceRecord,
+  LibrarianTraceSource,
+} from "./trace";
 export * from "./types";
 
 /** A configuration holding the `librarian` section, such as `AppConfig`. */
@@ -87,6 +102,7 @@ export function createAnswerStage(
     answerer: new LibrarianAnswerer(getModel, decisionClient, {
       sourceChars: settings.sourceChars,
       totalChars: settings.totalChars,
+      sourceAnchor: settings.sourceAnchor,
       supportThreshold: settings.supportThreshold,
       systemPrompt: readPromptFile(settings.promptFile),
     }),
@@ -96,6 +112,7 @@ export function createAnswerStage(
       retryAfterMs: settings.retryAfterMs,
       maxConcurrency: settings.maxConcurrency,
       maxWaitMs: settings.maxWaitMs,
+      traceFile: settings.traceFile,
     },
   };
 }

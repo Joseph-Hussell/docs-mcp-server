@@ -13,7 +13,7 @@ For each `search_docs` call, the stage:
 3. has the model read the best `keep` results together (8 by default, each cut to `excerptChars` characters) and answer three questions in one request: which result answers the question best, whether the answer is in the results at all, and whether the results answer every part of the question;
 4. returns the caller's `limit` results: the kept ones ordered by the model's choice, then the others in the order of step 2.
 
-When there are no more results than `keep`, step 2 is skipped. Each result is ranked as returned; two results from the same page stay two results.
+When there are no more results than `keep`, step 2 is skipped. Each result is ranked as returned; two results from the same page stay two results. [What the Model Reads](#what-the-model-reads) describes the settings that change where the excerpts start, which results step 3 reads and the reading mode of each request.
 
 ```mermaid
 flowchart TD
@@ -30,6 +30,46 @@ flowchart TD
 ```
 
 Errors of the search itself, such as an unknown library or version, reach the caller as without the stage, and the model is not asked.
+
+## What the Model Reads
+
+Six settings change what the model reads in steps 2 and 3. Their defaults keep the steps as described above.
+
+**Where the excerpts start.** With `decision.excerptAnchor: match`, the grading excerpt and the choosing excerpt of a long result both start at its best-matching chunk, the chunk that scored highest in the search, moved back near the end of the result so they stay full. When the chunk's text is not found in the result as returned, grading reads the chunk itself and choosing reads from the start. With `decision.includeHeadings: true`, a line such as `[Title > Section > Subsection]`, built from the page title and the chunk's heading path, goes in front of each excerpt; the last heading is left out when it repeats the title. The line does not count against `firstCutChars` or `excerptChars`.
+
+**Which results are read together.** `decision.keepRule` chooses the `keep` results of step 3:
+
+- `first-cut` (default) takes the best graded, as above;
+- `fused` grades as above, then orders the results by `1/(10 + search rank) + 1/(10 + grading rank)`, ties by search rank, and takes the first `keep`;
+- `search` makes no grading request: step 2 is skipped and step 3 reads search's first `keep`.
+
+The results not read follow in the same order.
+
+**Reading modes.** A two-way model can read a request `bidirectional` or `causal`. `decision.firstCutAttention`, `pickAttention` and `verdictAttention` send that mode as `attention_mode` in the requests they govern; empty sends nothing, and the server uses its default. When `verdictAttention` is set, step 3 becomes two requests started together over the same results: the choice alone, read in `pickAttention`, and the two yes/no questions, read in `verdictAttention`. Either failing fails the stage, as the one request does. In two-way mode the model reads the whole input once per question, so moving the yes/no questions to a one-way request makes their read the cheaper kind. These settings need a server that honours a per-request `attention_mode`, as H2O's vLLM build does. How a server that does not know the field responds has not been measured; leave them empty there.
+
+### Measured Values
+
+A tuning run of 263 questions over an index of three libraries, served by H2O's vLLM build two-way with FP8 weights, measured these values best:
+
+```yaml
+decision:
+  excerptAnchor: match
+  includeHeadings: true
+  keepRule: search
+  keep: 12
+  verdictAttention: causal   # needs a server that honours attention_mode
+  answerThreshold: 0.6
+librarian:
+  sourceAnchor: match
+```
+
+Of the 219 questions with a known right page, the right page came first for 179 and in the top 3 for 212, against 166 and 186 with the defaults, at a median of 1.90 s against 2.01 s. The 0.6 threshold brought wrong `yes` verdicts on the 44 unanswerable questions from 7 to 3. At `keep` 12 and `excerptChars` 8,000, about 4 % of lookups exceeded the engine's 20,480-token input, and the engine then selected the parts of the input that match the question. When a pick must never exceed that limit, use `keepRule: fused` with `keep: 8` instead (174 first places).
+
+The code defaults are unchanged: an installation that sets nothing sees no change, and a server without per-request reading modes keeps working.
+
+## Trace File
+
+`decision.traceFile` names a file to which every lookup that reaches the ranker appends one JSON line: the query, library and version, timings, the token counts the server reported and whether it shortened the input, each candidate's grade, pick probability and positions, the settings applied, the verdict, and the error when the ranker failed. A line holds the query, never a key. The write is fire-and-forget: it never fails or delays a lookup, a failed write is logged once per file, and with the setting empty nothing is collected. The folder is created when missing.
 
 ## Enabling It
 

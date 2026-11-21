@@ -41,6 +41,25 @@ describe("createAnswerStage", () => {
     expect(stage?.settings).toMatchObject({ maxConcurrency: 1, maxWaitMs: 5000 });
   });
 
+  it("takes the trace file and the source anchor from the configuration", () => {
+    vi.spyOn(logger, "info").mockImplementation(() => undefined);
+
+    const stage = createAnswerStage(
+      {
+        librarian: {
+          ...LIBRARIAN_DEFAULT_CONFIG,
+          model: "openai:test-model",
+          traceFile: "trace.jsonl",
+          sourceAnchor: "match",
+        },
+      },
+      null,
+    );
+
+    expect(stage?.answerer.traceSettings().sourceAnchor).toBe("match");
+    expect(stage?.settings).toMatchObject({ traceFile: "trace.jsonl" });
+  });
+
   it("reports a model that cannot be created as not configured and logs it once", async () => {
     const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
     vi.spyOn(logger, "info").mockImplementation(() => undefined);

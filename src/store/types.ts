@@ -102,6 +102,18 @@ export interface StoreSearchResult {
   sourceMimeType?: string | null;
   /** Fork: set when the content was assembled from a chunk with text addressed to AI agents. */
   agentText?: boolean;
+  /**
+   * Fork: the content of the best-scoring matched chunk of the result (the
+   * earliest in page order on a tie). Read by the decision ranker; never shown.
+   */
+  matchedText?: string;
+  /** Fork: the page title; absent when the page has none. Read by the decision ranker. */
+  title?: string;
+  /**
+   * Fork: the heading path of the best-scoring matched chunk; absent when it has
+   * none. Read by the decision ranker.
+   */
+  headingPath?: string[];
 }
 
 /**

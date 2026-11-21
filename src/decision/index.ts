@@ -14,8 +14,21 @@ import {
 } from "./RankedSearchTool";
 import { SystemOneClient } from "./SystemOneClient";
 
-export type { DecisionConfig } from "./config";
-export type { RankerSettings, RankOutcome } from "./DecisionRanker";
+export type {
+  AttentionSetting,
+  DecisionConfig,
+  ExcerptAnchor,
+  KeepRule,
+} from "./config";
+export type {
+  CandidateTrace,
+  FirstCutTrace,
+  PickTrace,
+  RankerSettings,
+  RankOutcome,
+  RankTrace,
+  RankTraceSettings,
+} from "./DecisionRanker";
 export { DecisionRanker } from "./DecisionRanker";
 export type {
   DecisionStage,
@@ -29,6 +42,8 @@ export type {
 export { RankedSearchTool } from "./RankedSearchTool";
 export { rankingHeader } from "./rankingHeader";
 export { SystemOneClient } from "./SystemOneClient";
+export type { DecisionTraceCandidate, DecisionTraceRecord } from "./trace";
+export { appendDecisionTrace } from "./trace";
 export * from "./types";
 
 /** A configuration holding the `decision` section, such as `AppConfig`. */
@@ -37,9 +52,9 @@ export interface DecisionConfigSource {
 }
 
 /**
- * Builds a decision stage from a configuration: the client, the ranker on it and
- * the wrapper's settings, all from the `decision` section. Called at start and
- * by the connection registry whenever the decision connection changes.
+ * Builds a decision stage from a configuration: the client, the ranker on it
+ * and the wrapper's settings, all from the `decision` section. Called at start
+ * and by the connection registry whenever the decision connection changes.
  * @param config The configuration, or one whose `decision` section is the
  *   effective one.
  * @returns The stage, or `null` when `decision.baseUrl` is empty.
@@ -56,6 +71,13 @@ export function createDecisionStage(config: DecisionConfigSource): DecisionStage
     answerThreshold,
     timeoutMs,
     retryAfterMs,
+    traceFile,
+    excerptAnchor,
+    includeHeadings,
+    keepRule,
+    firstCutAttention,
+    pickAttention,
+    verdictAttention,
   } = config.decision;
   if (baseUrl === "") {
     return null;
@@ -69,8 +91,14 @@ export function createDecisionStage(config: DecisionConfigSource): DecisionStage
       firstCutChars,
       excerptChars,
       maxConcurrency,
+      excerptAnchor,
+      includeHeadings,
+      keepRule,
+      firstCutAttention,
+      pickAttention,
+      verdictAttention,
     }),
-    settings: { poolSize, answerThreshold, timeoutMs, retryAfterMs },
+    settings: { poolSize, answerThreshold, timeoutMs, retryAfterMs, traceFile },
   };
 }
 

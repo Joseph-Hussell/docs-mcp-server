@@ -23,6 +23,28 @@ export type DecisionAnswer =
   /** The expected level (0-based) and the probability of every level, lowest first. */
   | { type: "score"; score: number; probabilities: number[] };
 
+/** Optional per-request settings of {@link DecisionClient.decide}. */
+export interface DecisionRequestOptions {
+  /** Reading mode to ask the server for; omitted = server default. */
+  attentionMode?: "bidirectional" | "causal";
+  /** Called once per successful request with what the server reported about it. */
+  onMeta?: (meta: DecisionReadMeta) => void;
+}
+
+/** What the server reported about one request, beside the answers. */
+export interface DecisionReadMeta {
+  /** Tokens of the input as sent; undefined when the server did not report them. */
+  inputTokens?: number;
+  /** Tokens the model actually read; smaller than `inputTokens` when shortened. */
+  processedTokens?: number;
+  /** True when the server shortened the input (effort_used.state_selection present, or processed < input). */
+  shortened: boolean;
+  /** The reading mode the server used, as it named it. */
+  attentionMode?: string;
+  /** Wall time of the HTTP request, measured in the client. */
+  latencyMs: number;
+}
+
 /** A client of a decision model. */
 export interface DecisionClient {
   /**
@@ -30,6 +52,8 @@ export interface DecisionClient {
    * @param state The record the questions are about; sent as JSON.
    * @param questions The questions, by name.
    * @param signal Aborts the request.
+   * @param options The reading mode to ask for and a listener for what the
+   *   server reported about the request.
    * @returns An answer for every question, by name.
    * @throws {DecisionUnavailableError} When the model cannot be reached, the
    *   request is aborted, or the server answers with a non-2xx status.
@@ -41,6 +65,7 @@ export interface DecisionClient {
     state: unknown,
     questions: Record<K, DecisionQuestion>,
     signal?: AbortSignal,
+    options?: DecisionRequestOptions,
   ): Promise<Record<K, DecisionAnswer>>;
 }
 
