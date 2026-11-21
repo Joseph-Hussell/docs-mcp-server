@@ -166,6 +166,41 @@ describe("DecisionRanker", () => {
     expect(outcome.answerProbability).toBe(0.07);
   });
 
+  it("returns the choice probability of the source it places first", async () => {
+    const cases: Array<
+      [label: string, count: number, options: FakeOptions, first: string]
+    > = [
+      ["without a first cut", 8, { pick: { c8: 0.84, c2: 0.1 } }, "c8"],
+      [
+        "with a first cut",
+        20,
+        { scores: { c13: 3 }, pick: { c13: 0.62, c1: 0.2 } },
+        "c13",
+      ],
+    ];
+
+    for (const [label, count, options, first] of cases) {
+      const { client } = fakeClient(options);
+
+      const outcome = await new DecisionRanker(client, settings).rank(
+        "q",
+        candidates(count),
+      );
+
+      expect.soft(outcome.ordered[0].content, label).toBe(first);
+      expect.soft(outcome.bestProbability, label).toBe(options.pick?.[first]);
+    }
+  });
+
+  it("returns 0 for the best probability without candidates, without asking", async () => {
+    const { client, calls } = fakeClient();
+
+    const outcome = await new DecisionRanker(client, settings).rank("q", []);
+
+    expect(outcome).toEqual({ ordered: [], answerProbability: 0, bestProbability: 0 });
+    expect(calls).toHaveLength(0);
+  });
+
   it("asks the questions as measured", async () => {
     const { client, calls } = fakeClient();
 

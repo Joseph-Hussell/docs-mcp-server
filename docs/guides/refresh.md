@@ -68,6 +68,7 @@ A `search_docs` response that carries a header states when the searched library 
 MODE: ranked
 CHECKED: 2026-11-12 (7 days ago)
 ANSWER_IN_SOURCES: yes (0.93)
+BEST_SOURCE: https://neon.com/docs/introduction/branching (0.84)
 ```
 
 The line comes after the `LIBRARY` and `ALSO_SEARCHED` lines and reads `(today)` or `(1 day ago)` for recent checks. A failed refresh does not move the date. The line is left out when no completed run of the version is on record, and it never makes a header appear: a response that has no header for another reason (no decision model, no answer model, no fallback note and no result with text addressed to AI agents) is unchanged. For a response that also searched other libraries of a family, the line is about the library named first. `get_index_report` states the same date as `Last checked:`; [Index Report](index-report.md) shows the report's refresh lines.

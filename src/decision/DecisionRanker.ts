@@ -61,6 +61,12 @@ export interface RankOutcome {
   ordered: StoreSearchResult[];
   /** Probability that the candidates contain the information needed to answer. */
   answerProbability: number;
+  /**
+   * The choice probability of the candidate placed first: the probability that
+   * it answers best of all read together, with `none` keeping its share. 0 with
+   * no candidates. Reported only; nothing decides on it.
+   */
+  bestProbability: number;
 }
 
 /** Ranks search results with a decision model. */
@@ -83,7 +89,8 @@ export class DecisionRanker {
    * @param candidates Search results, in search order. Each is ranked on its own;
    *   results from the same page are not merged.
    * @param signal Aborts every request; no new request starts once it is aborted.
-   * @returns Every candidate, best first, and the answer probability.
+   * @returns Every candidate, best first, the answer probability and the choice
+   *   probability of the first candidate.
    * @throws The client's errors, unchanged.
    */
   async rank(
@@ -92,7 +99,7 @@ export class DecisionRanker {
     signal?: AbortSignal,
   ): Promise<RankOutcome> {
     if (candidates.length === 0) {
-      return { ordered: [], answerProbability: 0 };
+      return { ordered: [], answerProbability: 0, bestProbability: 0 };
     }
     const firstCutOrder =
       candidates.length > this.settings.keep
@@ -100,8 +107,8 @@ export class DecisionRanker {
         : candidates;
     const kept = firstCutOrder.slice(0, this.settings.keep);
     const rest = firstCutOrder.slice(this.settings.keep);
-    const { order, answerProbability } = await this.pick(query, kept, signal);
-    return { ordered: [...order, ...rest], answerProbability };
+    const { order, ...probabilities } = await this.pick(query, kept, signal);
+    return { ordered: [...order, ...rest], ...probabilities };
   }
 
   /** Grades each candidate alone and orders them by expected level; ties keep search order. */
@@ -134,12 +141,19 @@ export class DecisionRanker {
       .map(({ candidate }) => candidate);
   }
 
-  /** Reads the kept candidates together; orders them by the choice probabilities. */
+  /**
+   * Reads the kept candidates together; orders them by the choice probabilities
+   * and returns the probability of the first and the answer probability.
+   */
   private async pick(
     query: string,
     kept: StoreSearchResult[],
     signal?: AbortSignal,
-  ): Promise<{ order: StoreSearchResult[]; answerProbability: number }> {
+  ): Promise<{
+    order: StoreSearchResult[];
+    answerProbability: number;
+    bestProbability: number;
+  }> {
     const sources: Record<string, string> = {};
     const options: Record<string, string> = {};
     kept.forEach((candidate, index) => {
@@ -163,14 +177,17 @@ export class DecisionRanker {
       throw new DecisionResponseError("the pick's answers have the wrong types");
     }
 
-    const order = kept
+    const ranked = kept
       .map((candidate, index) => ({
         candidate,
         probability: best.probabilities[`s${index + 1}`] ?? 0,
       }))
-      .sort((a, b) => b.probability - a.probability)
-      .map(({ candidate }) => candidate);
-    return { order, answerProbability: enough.probability };
+      .sort((a, b) => b.probability - a.probability);
+    return {
+      order: ranked.map(({ candidate }) => candidate),
+      answerProbability: enough.probability,
+      bestProbability: ranked[0]?.probability ?? 0,
+    };
   }
 }
 

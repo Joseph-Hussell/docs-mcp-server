@@ -269,3 +269,72 @@ describe("rankingHeader", () => {
     );
   });
 });
+
+describe("rankingHeader BEST_SOURCE line", () => {
+  const bestSource = { url: "https://example.com/docs/a", probability: 0.8412 };
+
+  it("comes directly after a yes verdict, before the notes, for ranked results", () => {
+    expect(
+      rankingHeader(
+        { mode: "ranked", verdict: "yes", answerProbability: 0.934, bestSource },
+        { note: "A written answer was unavailable: down." },
+      ),
+    ).toBe(
+      "MODE: ranked\n" +
+        "ANSWER_IN_SOURCES: yes (0.93)\n" +
+        "BEST_SOURCE: https://example.com/docs/a (0.84)\n" +
+        "NOTE: A written answer was unavailable: down.\n",
+    );
+  });
+
+  it("comes directly after a yes verdict in the header of a written answer", () => {
+    expect(
+      rankingHeader(
+        { mode: "ranked", verdict: "yes", answerProbability: 0.934, bestSource },
+        { answered: true },
+      ),
+    ).toBe(
+      "MODE: answer\n" +
+        "ANSWER_IN_SOURCES: yes (0.93)\n" +
+        "BEST_SOURCE: https://example.com/docs/a (0.84)\n",
+    );
+  });
+
+  it("prints the probability with two decimals", () => {
+    const header = rankingHeader({
+      mode: "ranked",
+      verdict: "yes",
+      answerProbability: 0.9,
+      bestSource: { url: "https://example.com/docs/b", probability: 0.5 },
+    });
+
+    expect(header).toContain("BEST_SOURCE: https://example.com/docs/b (0.50)\n");
+  });
+
+  it("is left out after a no verdict, without a report and in search order", () => {
+    const cases: Array<[label: string, header: string]> = [
+      [
+        "no verdict",
+        rankingHeader({
+          mode: "ranked",
+          verdict: "no",
+          answerProbability: 0.07,
+          bestSource,
+        }),
+      ],
+      ["no report", rankingHeader(undefined, { answered: true })],
+      [
+        "search order",
+        rankingHeader({
+          mode: "search-order",
+          note: "Results are in search order: the decision model is down.",
+          bestSource,
+        }),
+      ],
+    ];
+
+    for (const [label, header] of cases) {
+      expect.soft(header, label).not.toContain("BEST_SOURCE");
+    }
+  });
+});

@@ -3,11 +3,15 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  RankedSearchOptions,
-  RankedSearchResult,
+import type { DecisionRanker } from "../decision/DecisionRanker";
+import {
+  type DecisionStage,
+  type RankedSearchOptions,
+  type RankedSearchResult,
   RankedSearchTool,
 } from "../decision/RankedSearchTool";
+import type { DecisionClient } from "../decision/types";
+import type { SearchTool } from "../tools/SearchTool";
 import type { AnswerInput, LibrarianAnswerer } from "./LibrarianAnswerer";
 import {
   type AnswerStage,
@@ -939,5 +943,46 @@ describe("LibrarianSearchTool without the line", () => {
     }
     expect(acquire).not.toHaveBeenCalled();
     expect(estimate).not.toHaveBeenCalled();
+  });
+});
+
+describe("LibrarianSearchTool and the best source", () => {
+  it("makes the same answer attempt for rankings that differ only in the best probability", async () => {
+    const run = async (bestProbability: number) => {
+      const search = {
+        execute: vi.fn(async (options: { limit?: number }) => ({
+          results: results(options.limit ?? 5),
+        })),
+      } as unknown as SearchTool;
+      const ranker = {
+        rank: vi.fn(
+          async (_query: string, candidates: RankedSearchResult["results"]) => ({
+            ordered: [...candidates].reverse(),
+            answerProbability: 0.9,
+            bestProbability,
+          }),
+        ),
+      } as unknown as DecisionRanker;
+      const decision: DecisionStage = {
+        client: { decide: vi.fn() } as unknown as DecisionClient,
+        ranker,
+        settings: {
+          poolSize: 10,
+          answerThreshold: 0.5,
+          timeoutMs: 1000,
+          retryAfterMs: 0,
+        },
+      };
+      const { stage, answer } = fakeStage(async () => ANSWER);
+      const result = await new LibrarianSearchTool(
+        new RankedSearchTool(search, () => decision),
+        () => stage,
+        undefined,
+        new ModelGate(),
+      ).execute(OPTIONS);
+      return { results: result.results, answer: result.answer, input: answer.mock.calls };
+    };
+
+    expect(await run(0.05)).toEqual(await run(0.99));
   });
 });

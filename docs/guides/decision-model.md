@@ -58,6 +58,7 @@ A response the stage ordered begins with header lines, then a blank line and the
 ```
 MODE: ranked
 ANSWER_IN_SOURCES: yes (0.93)
+BEST_SOURCE: https://neon.com/docs/introduction/branching (0.84)
 
 ------------------------------------------------------------
 Result 1: https://neon.com/docs/introduction/branching
@@ -65,6 +66,8 @@ Result 1: https://neon.com/docs/introduction/branching
 ```
 
 `ANSWER_IN_SOURCES` is `yes` when the model's probability that the results contain the answer is at least `decision.answerThreshold` (0.5 by default), and `no` otherwise. The number is that probability to two decimal places. After a `no`, a further line says the results are the closest matches and probably do not answer the question. The results are still returned: the verdict can be wrong, and the caller decides what to do with it.
+
+After a `yes`, the `BEST_SOURCE` line names the page the model judged to answer best, which is the first result, and the probability the model gave that pick, to two decimal places. The pick is made among all the results the model read together, and the probability that none of them answers keeps its share, so the number says how sure the model is of this page, while `ANSWER_IN_SOURCES` says how sure it is that the answer is somewhere in the results. The line names the page by URL, because a written answer numbers its sources differently. After a `no` the line is left out. Nothing in the server acts on the number: the order of the results, the verdict and the written answer are the same whatever it is.
 
 ```
 MODE: ranked

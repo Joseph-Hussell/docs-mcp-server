@@ -32,6 +32,12 @@ export interface RankingReport {
   answerProbability?: number;
   /** Why the results are in search order; present when mode is `search-order`. */
   note?: string;
+  /**
+   * The first ranked result's URL and the probability the decision model gave
+   * it of answering best; present when mode is `ranked` and there is a result.
+   * Reported only; nothing decides on it.
+   */
+  bestSource?: { url: string; probability: number };
 }
 
 /** Options of a ranked search. */
@@ -219,13 +225,18 @@ export class RankedSearchTool {
         `Decision stage ranked ${pool.results.length} results in ${Date.now() - started} ms (answer probability ${outcome.answerProbability.toFixed(2)})`,
       );
       this.report({ ok: true }, stage);
+      const ranked = outcome.ordered.slice(0, limit);
+      const best = ranked[0];
       return {
         ...pool,
-        results: outcome.ordered.slice(0, limit),
+        results: ranked,
         report: {
           mode: "ranked",
           verdict,
           answerProbability: outcome.answerProbability,
+          ...(best === undefined
+            ? {}
+            : { bestSource: { url: best.url, probability: outcome.bestProbability } }),
         },
         ...alsoSearched,
       };

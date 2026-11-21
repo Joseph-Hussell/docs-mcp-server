@@ -23,6 +23,16 @@ describe("forkInstructionLines", () => {
     }
   });
 
+  it("explains the BEST_SOURCE header line in both modes", () => {
+    for (const readOnly of [false, true]) {
+      expect
+        .soft(forkInstructionLines(readOnly).join("\n"), String(readOnly))
+        .toContain(
+          "`BEST_SOURCE` is the page the ranking model judged to answer best, with its probability.",
+        );
+    }
+  });
+
   it("does not name refresh_version in read-only mode", () => {
     expect(forkInstructionLines(true).join("\n")).not.toContain("refresh_version");
   });

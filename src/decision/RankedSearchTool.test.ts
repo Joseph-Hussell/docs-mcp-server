@@ -38,12 +38,13 @@ function fakeSearch(available = 100) {
   return { tool: { execute } as unknown as SearchTool, execute };
 }
 
-/** A ranker that reverses the candidates and reports `probability`. */
-function fakeRanker(probability = 0.93) {
+/** A ranker that reverses the candidates and reports `probability` and `bestProbability`. */
+function fakeRanker(probability = 0.93, bestProbability = 0.84) {
   const rank = vi.fn(
     async (_query: string, candidates: StoreSearchResult[]): Promise<RankOutcome> => ({
       ordered: [...candidates].reverse(),
       answerProbability: probability,
+      bestProbability,
     }),
   );
   return { ranker: { rank } as unknown as DecisionRanker, rank };
@@ -141,9 +142,12 @@ describe("RankedSearchTool", () => {
       const result = await tool.execute(request);
 
       expect.soft(urls(result.results)).toEqual(["r12", "r11", "r10", "r9", "r8"]);
-      expect
-        .soft(result.report, `probability ${probability}`)
-        .toEqual({ mode: "ranked", verdict, answerProbability: probability });
+      expect.soft(result.report, `probability ${probability}`).toEqual({
+        mode: "ranked",
+        verdict,
+        answerProbability: probability,
+        bestSource: { url: "https://docs.example.com/r12", probability: 0.84 },
+      });
     }
   });
 
@@ -272,6 +276,7 @@ describe("RankedSearchTool", () => {
     rank.mockResolvedValueOnce({
       ordered: results(50).reverse(),
       answerProbability: 0.8,
+      bestProbability: 0.6,
     });
     vi.setSystemTime(new Date("2026-01-01T00:00:31Z"));
     const retried = await tool.execute(request);
@@ -281,6 +286,7 @@ describe("RankedSearchTool", () => {
       mode: "ranked",
       verdict: "yes",
       answerProbability: 0.8,
+      bestSource: { url: "https://docs.example.com/r50", probability: 0.6 },
     });
   });
 
@@ -565,5 +571,53 @@ describe("RankedSearchTool", () => {
     const result = await tool.execute(request);
 
     expect(result.report?.mode).toBe("ranked");
+  });
+});
+
+describe("RankedSearchTool best source", () => {
+  it("names the first ranked result and the probability of the pick", async () => {
+    const stage = stageOf(fakeRanker(0.93, 0.84).ranker);
+    const tool = new RankedSearchTool(fakeSearch(12).tool, () => stage);
+
+    const result = await tool.execute(request);
+
+    expect(result.report?.bestSource).toEqual({
+      url: result.results[0].url,
+      probability: 0.84,
+    });
+    expect(result.results[0].url).toBe("https://docs.example.com/r12");
+  });
+
+  it("names no best source in search order, after a fallback or without results", async () => {
+    const cases: Array<[label: string, stage: DecisionStage | null, available: number]> =
+      [
+        ["no stage", null, 12],
+        [
+          "fall-back",
+          stageOf(failingRanker(new DecisionUnavailableError("down")).ranker),
+          12,
+        ],
+        ["no results", stageOf(fakeRanker().ranker), 0],
+      ];
+
+    for (const [label, stage, available] of cases) {
+      const tool = new RankedSearchTool(fakeSearch(available).tool, () => stage);
+
+      const result = await tool.execute(request);
+
+      expect.soft(result.report?.bestSource, label).toBeUndefined();
+    }
+  });
+
+  it("returns the same results and verdict for rankings that differ only in the best probability", async () => {
+    const run = async (bestProbability: number) => {
+      const stage = stageOf(fakeRanker(0.7, bestProbability).ranker);
+      const result = await new RankedSearchTool(fakeSearch(12).tool, () => stage).execute(
+        request,
+      );
+      return { results: result.results, verdict: result.report?.verdict };
+    };
+
+    expect(await run(0.05)).toEqual(await run(0.99));
   });
 });
